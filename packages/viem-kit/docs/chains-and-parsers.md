@@ -88,5 +88,5 @@ Pass a final `blockNumber` after the batch size for a historical snapshot. Treat
 or an empty address list. Batch sizes must be positive safe integers. Native
 balance queries require `chain.contracts.multicall3.address`.
 
-The metadata helper `getErc20TokenInfos` has a different contract: an unsuccessful
-token lookup produces `null` at that token's index.
+The metadata helper `getErc20TokenInfos` has a different contract: each successful symbol, name or decimals call is returned independently.
+A token returns `null` only when all three fields are unavailable.

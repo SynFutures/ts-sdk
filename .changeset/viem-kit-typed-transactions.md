@@ -16,3 +16,4 @@ Migration:
 - Behavior: balance multicall helpers reject failed calls instead of returning zero. Artifact linking requires exact 20-byte addresses and prefers source-qualified library names. `LoggerFactory.setLogger` overrides a name at every log level. A request `dataSuffix` replaces the wallet client's default suffix, as in viem. Without a request or kit chain, transactions use the wallet client's chain, including its serializers, before the public client's.
 
 - Batch native and ERC-20 balances use one block across assets and pages and accept an explicit block number.
+- Token metadata exposes independently available symbol, name and decimals. Check each field before use.

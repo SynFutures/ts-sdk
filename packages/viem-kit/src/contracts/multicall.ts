@@ -120,51 +120,35 @@ export async function getAllBalances(
     };
 }
 
-/**
- * Batch fetch ERC20 token metadata (symbol, name, decimals) for multiple addresses using multicall.
- * Returns an array aligned with input addresses; null entry when a call fails for that token.
- */
+export interface Erc20TokenMetadata {
+    address: Address;
+    symbol?: string;
+    name?: string;
+    decimals?: number;
+}
+
+/** Metadata methods are independent. A null row means all three calls failed. */
 export async function getErc20TokenInfos(
     publicClient: PublicClient,
     tokenAddresses: Address[]
-): Promise<({ address: Address; symbol: string; name: string; decimals: number } | null)[]> {
+): Promise<(Erc20TokenMetadata | null)[]> {
     if (tokenAddresses.length === 0) return [];
-
-    // Prepare three multicalls: symbol, name, decimals
-    const symbolCalls = tokenAddresses.map((addr) => ({
-        address: addr,
-        abi: erc20Abi,
-        functionName: 'symbol' as const,
-    }));
-    const nameCalls = tokenAddresses.map((addr) => ({ address: addr, abi: erc20Abi, functionName: 'name' as const }));
-    const decimalsCalls = tokenAddresses.map((addr) => ({
-        address: addr,
-        abi: erc20Abi,
-        functionName: 'decimals' as const,
-    }));
-
-    const [symbols, names, decimals] = await Promise.all([
-        publicClient.multicall({ contracts: symbolCalls }),
-        publicClient.multicall({ contracts: nameCalls }),
-        publicClient.multicall({ contracts: decimalsCalls }),
-    ]);
-
-    const results: ({ address: Address; symbol: string; name: string; decimals: number } | null)[] = [];
-    for (let i = 0; i < tokenAddresses.length; i++) {
-        const s = symbols[i];
-        const n = names[i];
-        const d = decimals[i];
-        if (s?.status === 'success' && n?.status === 'success' && d?.status === 'success') {
-            results.push({
-                address: tokenAddresses[i],
-                symbol: String(s.result),
-                name: String(n.result),
-                decimals: Number(d.result as number),
-            });
-        } else {
-            results.push(null);
-        }
-    }
-
-    return results;
+    const fields = ['symbol', 'name', 'decimals'] as const;
+    const results = await publicClient.multicall({
+        contracts: tokenAddresses.flatMap((address) =>
+            fields.map((functionName) => ({ address, abi: erc20Abi, functionName }))
+        ),
+        allowFailure: true,
+    });
+    return tokenAddresses.map((address, i) => {
+        const offset = i * fields.length;
+        const symbol = results[offset];
+        const name = results[offset + 1];
+        const decimals = results[offset + 2];
+        const token: Erc20TokenMetadata = { address };
+        if (symbol.status === 'success' && typeof symbol.result === 'string') token.symbol = symbol.result;
+        if (name.status === 'success' && typeof name.result === 'string') token.name = name.result;
+        if (decimals.status === 'success' && typeof decimals.result === 'number') token.decimals = decimals.result;
+        return token.symbol === undefined && token.name === undefined && token.decimals === undefined ? null : token;
+    });
 }

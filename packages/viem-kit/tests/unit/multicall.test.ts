@@ -5,6 +5,7 @@ import { mainnet } from 'viem/chains';
 import {
     getAllBalances,
     getErc20Balances,
+    getErc20TokenInfos,
     getMultipleErc20Balances,
     getNativeBalances,
 } from '../../src/contracts/multicall';
@@ -101,4 +102,25 @@ describe('balance multicalls', () => {
         expect(await getAllBalances(rpc, [token], [])).toEqual({ nativeBalances: [], erc20Balances: [[]] });
         expect(calls).not.toHaveBeenCalled();
     });
+});
+
+test('retains independent metadata fields and preserves token order', async () => {
+    const rpc = client();
+    const failure = { status: 'failure', error: new Error('unsupported') } as const;
+    jest.spyOn(rpc, 'multicall').mockResolvedValue([
+        { status: 'success', result: 'TST' },
+        failure,
+        { status: 'success', result: 6 },
+        failure,
+        failure,
+        { status: 'success', result: 0 },
+        failure,
+        failure,
+        failure,
+    ]);
+    expect(await getErc20TokenInfos(rpc, accounts)).toEqual([
+        { address: accounts[0], symbol: 'TST', decimals: 6 },
+        { address: accounts[1], decimals: 0 },
+        null,
+    ]);
 });
