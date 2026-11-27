@@ -10,6 +10,16 @@ Kit, Ethereum Signer Kit and Node HID transport.
 pnpm add @derivation-tech/viem-ledger viem
 ```
 
+The Ledger SDK and its ethers dependency pin older releases of `uuid` and `ws`.
+Apply these two overrides in the consuming application's root pnpm workspace
+(or the equivalent npm overrides) and refresh its lockfile:
+
+```yaml
+overrides:
+    'uuid@11.0.3': '11.1.1'
+    'ws@8.17.1': '8.21.0'
+```
+
 Use Node.js 22 or newer with USB/HID access. Unlock the device and open the Ethereum
 app. Calling `ledgerToAccount` opens the device connection and reads the account;
 creating a wallet client alone does not broadcast a transaction.

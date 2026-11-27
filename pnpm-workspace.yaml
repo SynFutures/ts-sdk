@@ -12,6 +12,11 @@ catalog:
     "jest": "30.5.2"
     "@jest/globals": "30.5.2"
 
+# Ledger SDKs and ethers pin releases affected by GHSA-w5hq-g745-h8pq and GHSA-96hv-2xvq-fx4p.
+overrides:
+    "uuid@11.0.3": "11.1.1"
+    "ws@8.17.1": "8.21.0"
+
 # Keep verification commands from silently reinstalling dependencies.
 verifyDepsBeforeRun: error
 
