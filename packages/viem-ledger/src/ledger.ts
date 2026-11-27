@@ -40,15 +40,16 @@ export interface LedgerToAccountOptions {
 const ensure0x = (value: string): Hex => (value.startsWith('0x') ? value : `0x${value}`) as Hex;
 
 export const deriveLedgerPath = (options: LedgerToAccountOptions): ParsedLedgerPath => {
-    // Priority 1: Use signerId if provided
-    if (options.signerId) return parseLedgerPath(options.signerId);
-
-    // Priority 2: Use explicit path if provided
-    if (options.path) {
-        return parseLedgerPath(`ledger:${options.path}`);
+    const explicitPath = options.path === undefined ? undefined : parseLedgerPath(`ledger:${options.path}`);
+    if (options.signerId !== undefined) {
+        const signerPath = parseLedgerPath(options.signerId);
+        if (explicitPath && explicitPath.path !== signerPath.path) {
+            throw new Error('Ledger signerId and path refer to different accounts');
+        }
+        return signerPath;
     }
+    if (explicitPath) return explicitPath;
 
-    // Priority 3: Build path from basePath and index
     // BIP44 pattern: m/44'/60'/{account_index}'/0/0
     const base = options.basePath ?? DEFAULT_BASE_PATH;
     const idx = options.index ?? 0;
@@ -66,7 +67,7 @@ export const deriveLedgerPath = (options: LedgerToAccountOptions): ParsedLedgerP
 };
 
 export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<LedgerAccount> {
-    const parsed = options.path ? deriveLedgerPath({ ...options, signerId: undefined }) : deriveLedgerPath(options);
+    const parsed = deriveLedgerPath(options);
     const timeoutMs = options.timeoutMs ?? 120_000;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
         throw new Error('Ledger timeoutMs must be a positive 32-bit integer');

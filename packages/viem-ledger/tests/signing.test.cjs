@@ -15,7 +15,7 @@ const {
 } = require('viem');
 const { privateKeyToAccount } = require('viem/accounts');
 const { base } = require('viem/chains');
-const { ledgerToAccount, AddressValidation } = require('../dist');
+const { deriveLedgerPath, ledgerToAccount, AddressValidation } = require('../dist');
 
 // Public test key. Mock the SDK/device boundary and independently recover signatures with viem.
 const signer = privateKeyToAccount(`0x${'01'.padStart(64, '0')}`);
@@ -295,4 +295,21 @@ test('invalid action timeouts fail before accessing a device', async () => {
     for (const timeoutMs of [0, -1, NaN, Infinity, 2 ** 31, 1.5]) {
         await assert.rejects(ledgerToAccount({ timeoutMs }), /timeoutMs/);
     }
+});
+
+test('path preview and the device resolve the same Ledger account', async (t) => {
+    const { session, address } = device(t);
+    const path = "44'/60'/1'/0/0";
+    const signerId = 'ledger:1';
+    const conflicting = { signerId, path: "m/44'/60'/2'/0/0" };
+    assert.throws(() => deriveLedgerPath(conflicting), /different accounts/);
+    await assert.rejects(ledgerToAccount(conflicting), /different accounts/);
+    for (const options of [{ path }, { signerId }, { path, signerId }]) {
+        assert.equal(deriveLedgerPath(options).path, `m/${path}`);
+        await ledgerToAccount({ ...options, session });
+    }
+    assert.deepEqual(
+        address.mock.calls.map((call) => call.arguments[0]),
+        [path, path, path]
+    );
 });
