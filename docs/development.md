@@ -39,7 +39,7 @@ Keep one tool responsible for each job:
 | TypeScript (`tsc`)         | Check source, examples, test fixtures and consumer declaration compatibility        |
 | ESLint + typescript-eslint | Catch code-quality problems, including unhandled and misused Promises in SDK source |
 | Prettier                   | Format files; `eslint-config-prettier` disables conflicting lint rules              |
-| Jest 30                    | Run unit and anvil behavior tests                                                   |
+| Jest 30                    | Run unit and Anvil tests with SWC transforming TypeScript                                                   |
 | tsdown                     | Produce the ESM and CJS bundles                                                     |
 | Changesets                 | Describe release changes and apply package versions                                 |
 

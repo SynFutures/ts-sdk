@@ -10,6 +10,6 @@ module.exports = {
         '^@derivation-tech/viem-ledger$': '<rootDir>/../viem-ledger/dist',
     },
     transform: {
-        '^.+\\.ts$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.test.json' }],
+        '^.+\\.ts$': ['@swc/jest', { jsc: { target: 'es2022', parser: { syntax: 'typescript' } } }],
     },
 };

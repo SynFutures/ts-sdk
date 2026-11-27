@@ -137,11 +137,12 @@
         "jest": "catalog:",
         "prettier": "catalog:",
         "publint": "0.3.24",
-        "ts-jest": "catalog:",
         "typescript": "catalog:",
         "viem": "catalog:",
         "tsdown": "0.23.0",
-        "esbuild": "0.28.2"
+        "esbuild": "0.28.2",
+        "@swc/core": "1.16.22",
+        "@swc/jest": "0.2.39"
     },
     "peerDependencies": {
         "@derivation-tech/viem-ledger": "^0.2.1",
