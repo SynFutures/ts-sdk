@@ -42,6 +42,24 @@ describe('deployment bytecode validation', () => {
     const identifier = keccak256(toBytes(library)).slice(2, 36);
     const placeholder = `__$${identifier}$__`;
 
+    test('uses only creation bytecode and its own library offsets', () => {
+        const creation = '0x60' + '00'.repeat(20);
+        const runtimeOffsets = { 'B.sol': { Lib: [{ start: 0, length: 20 }] } };
+        const creationOffsets = { 'B.sol': { Lib: [{ start: 1, length: 20 }] } };
+        const mappings = { Lib: firstLibrary };
+        expect(
+            loadArtifact({ abi: [], bytecode: creation, deployedLinkReferences: runtimeOffsets }, mappings).bytecode
+        ).toBe(creation);
+        for (const fields of [
+            { bytecode: creation, linkReferences: creationOffsets },
+            { bytecode: { object: creation, linkReferences: creationOffsets } },
+        ]) {
+            expect(
+                loadArtifact({ abi: [], ...fields, deployedLinkReferences: runtimeOffsets }, mappings).bytecode
+            ).toBe('0x60' + firstLibrary.slice(2));
+        }
+    });
+
     test('links compiler hash placeholders and strips mapping comments from output', () => {
         const raw = `60${placeholder}00\n// ${placeholder} -> ${library}\n`;
         expect(linkBytecode(raw, { [library]: firstLibrary })).toBe(`0x60${firstLibrary.slice(2)}00`);

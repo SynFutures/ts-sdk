@@ -26,9 +26,7 @@ type LinkReferences = Record<string, Record<string, { start: number; length: num
 type ArtifactRecord = Record<string, unknown> & {
     abi?: Abi;
     bytecode?: string | { object?: string; linkReferences?: LinkReferences };
-    deployedBytecode?: { object?: string; linkReferences?: LinkReferences };
     linkReferences?: LinkReferences;
-    deployedLinkReferences?: LinkReferences;
     contractName?: string;
     compilationTarget?: Record<string, unknown>;
     metadata?: { settings?: { compilationTarget?: Record<string, unknown> } };
@@ -82,30 +80,12 @@ export function loadABI(jsonInput: JsonInput): Abi {
 export function loadArtifact(jsonInput: JsonInput, linkReferenceMap: Record<string, string> = {}): Artifact {
     const artifact = asArtifactRecord(parseJsonInput(jsonInput));
 
-    // 1) Extract bytecode and structured linkReferences when present.
-    let raw: string | undefined = undefined;
-    let structuredRefs: Record<string, Record<string, { start: number; length: number }[]>> | undefined = undefined;
     const jsonSourceLabel = typeof jsonInput === 'string' ? jsonInput : '<json-object>';
-
-    // Foundry style
-    if (isRecord(artifact.bytecode) && typeof artifact.bytecode.object === 'string') {
-        raw = artifact.bytecode.object;
-        structuredRefs = artifact.bytecode.linkReferences || {};
-    }
-
-    // Hardhat style (top-level string). Some artifacts may also include top-level linkReferences.
-    if (!raw && typeof artifact.bytecode === 'string' && artifact.bytecode.length > 0) {
-        raw = artifact.bytecode;
-        structuredRefs = artifact.linkReferences || artifact.deployedLinkReferences || undefined;
-    }
-
-    // Deployed bytecode as an alternative
-    if (!raw && isRecord(artifact.deployedBytecode) && typeof artifact.deployedBytecode.object === 'string') {
-        raw = artifact.deployedBytecode.object;
-        structuredRefs = artifact.deployedBytecode.linkReferences || artifact.deployedLinkReferences || undefined;
-    }
-
-    if (!raw) throw new Error(`Artifact at ${jsonSourceLabel} has no bytecode`);
+    // Hardhat stores creation link offsets at the top level, Foundry on the bytecode object.
+    const creation = artifact.bytecode;
+    const raw = typeof creation === 'string' ? creation : creation?.object;
+    const structuredRefs = typeof creation === 'string' ? artifact.linkReferences : creation?.linkReferences;
+    if (!raw || raw === '0x') throw new Error(`Artifact at ${jsonSourceLabel} has no creation bytecode`);
 
     // normalize
     const rawNo0x = raw.startsWith('0x') ? raw.slice(2) : raw;

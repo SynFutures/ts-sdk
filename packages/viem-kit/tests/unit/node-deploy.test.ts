@@ -53,6 +53,18 @@ describe('Node deployment helpers', () => {
         expect(send).not.toHaveBeenCalled();
     });
 
+    test.each([{}, { bytecode: '0x' }, { bytecode: { object: '' } }])(
+        'rejects runtime-only artifacts before sending',
+        async (fields) => {
+            const { publicClient, walletClient, send } = setup();
+            const artifact = JSON.stringify({ abi: [], deployedBytecode: { object: '0x6000' }, ...fields });
+            await expect(deployArtifact(publicClient, walletClient, { artifact })).rejects.toThrow(
+                'no creation bytecode'
+            );
+            expect(send).not.toHaveBeenCalled();
+        }
+    );
+
     test('forwards constructor, gas, fee and wait overrides', async () => {
         const { publicClient, walletClient, send, wait } = setup();
         const transaction = { nonce: 7, gas: 100_000n, maxFeePerGas: 10n, maxPriorityFeePerGas: 2n };
