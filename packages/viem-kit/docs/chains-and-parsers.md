@@ -83,7 +83,8 @@ variant-specific fields such as `name` and `signature`.
 
 `Multicall.getNativeBalances`, `getErc20Balances`, `getMultipleErc20Balances` and
 `getAllBalances` reject RPC errors and failed individual calls. Successful results
-retain input order and genuine zero balances. Treat failure separately from zero
+retain input order and genuine zero balances. Each nonempty read pins every asset and page to one block.
+Pass a final `blockNumber` after the batch size for a historical snapshot. Treat failure separately from zero
 or an empty address list. Batch sizes must be positive safe integers. Native
 balance queries require `chain.contracts.multicall3.address`.
 

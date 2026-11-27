@@ -12,12 +12,14 @@ function assertBatchSize(batchSize: number): void {
 export async function getNativeBalances(
     publicClient: PublicClient,
     addresses: Address[],
-    batchSize = 500
+    batchSize = 500,
+    blockNumber?: bigint
 ): Promise<bigint[]> {
     assertBatchSize(batchSize);
     if (addresses.length === 0) return [];
     const multicallAddress = publicClient.chain?.contracts?.multicall3?.address;
     if (!multicallAddress) throw new Error('Native balance queries require a configured multicall3 address');
+    blockNumber ??= await publicClient.getBlockNumber({ cacheTime: 0 });
     const results: bigint[] = [];
     for (let i = 0; i < addresses.length; i += batchSize) {
         const balances = await publicClient.multicall({
@@ -28,6 +30,7 @@ export async function getNativeBalances(
                 args: [address],
             })),
             allowFailure: false,
+            blockNumber,
         });
         results.push(...(balances as bigint[]));
     }
@@ -39,9 +42,12 @@ export async function getErc20Balances(
     publicClient: PublicClient,
     tokenAddress: Address,
     addresses: Address[],
-    batchSize = 500
+    batchSize = 500,
+    blockNumber?: bigint
 ): Promise<bigint[]> {
     assertBatchSize(batchSize);
+    if (addresses.length === 0) return [];
+    blockNumber ??= await publicClient.getBlockNumber({ cacheTime: 0 });
     const results: bigint[] = [];
     for (let i = 0; i < addresses.length; i += batchSize) {
         const balances = await publicClient.multicall({
@@ -52,6 +58,7 @@ export async function getErc20Balances(
                 args: [address],
             })),
             allowFailure: false,
+            blockNumber,
         });
         results.push(...balances);
     }
@@ -70,15 +77,15 @@ export async function getMultipleErc20Balances(
     publicClient: PublicClient,
     tokenAddresses: Address[],
     addresses: Address[],
-    batchSize: number = 500
+    batchSize = 500,
+    blockNumber?: bigint
 ): Promise<bigint[][]> {
-    // Query each token in parallel with batching
-    const promises = tokenAddresses.map(async (tokenAddress) => {
-        return getErc20Balances(publicClient, tokenAddress, addresses, batchSize);
-    });
-
-    const tokenResults = await Promise.all(promises);
-    return tokenResults;
+    assertBatchSize(batchSize);
+    if (addresses.length === 0 || tokenAddresses.length === 0) return tokenAddresses.map(() => []);
+    blockNumber ??= await publicClient.getBlockNumber({ cacheTime: 0 });
+    return Promise.all(
+        tokenAddresses.map((token) => getErc20Balances(publicClient, token, addresses, batchSize, blockNumber))
+    );
 }
 
 /**
@@ -93,15 +100,18 @@ export async function getAllBalances(
     publicClient: PublicClient,
     tokenAddresses: Address[],
     addresses: Address[],
-    batchSize: number = 500
+    batchSize = 500,
+    blockNumber?: bigint
 ): Promise<{
     nativeBalances: bigint[];
     erc20Balances: bigint[][];
 }> {
-    // Query native and ERC20 balances in parallel with batching
+    assertBatchSize(batchSize);
+    if (addresses.length === 0) return { nativeBalances: [], erc20Balances: tokenAddresses.map(() => []) };
+    blockNumber ??= await publicClient.getBlockNumber({ cacheTime: 0 });
     const [nativeBalances, erc20Balances] = await Promise.all([
-        getNativeBalances(publicClient, addresses, batchSize),
-        getMultipleErc20Balances(publicClient, tokenAddresses, addresses, batchSize),
+        getNativeBalances(publicClient, addresses, batchSize, blockNumber),
+        getMultipleErc20Balances(publicClient, tokenAddresses, addresses, batchSize, blockNumber),
     ]);
 
     return {

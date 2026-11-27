@@ -29,14 +29,31 @@ function client() {
 describe('balance multicalls', () => {
     test('preserves genuine zero balances and order across chunks', async () => {
         const rpc = client();
+        const head = jest.spyOn(rpc, 'getBlockNumber').mockResolvedValue(99n);
         const calls = jest.spyOn(rpc, 'multicall').mockResolvedValueOnce([0n, 7n]).mockResolvedValueOnce([9n]);
         expect(await getErc20Balances(rpc, token, accounts, 2)).toEqual([0n, 7n, 9n]);
+        expect(head).toHaveBeenCalledTimes(1);
+        expect(calls.mock.calls.map(([request]) => request.blockNumber)).toEqual([99n, 99n]);
         expect(calls.mock.calls.map(([request]) => request.contracts.length)).toEqual([2, 1]);
         expect(calls.mock.calls.every(([request]) => request.allowFailure === false)).toBe(true);
     });
 
+    test('shares one block across assets and pages and honors explicit block zero', async () => {
+        const rpc = client();
+        const head = jest.spyOn(rpc, 'getBlockNumber').mockResolvedValueOnce(100n);
+        const calls = jest.spyOn(rpc, 'multicall').mockResolvedValue([1n]);
+        for (const block of [undefined, 0n]) {
+            calls.mockClear();
+            await getAllBalances(rpc, [token, accounts[1]], accounts, 1, block);
+            expect(calls).toHaveBeenCalledTimes(9);
+            expect(calls.mock.calls.every(([request]) => request.blockNumber === (block ?? 100n))).toBe(true);
+        }
+        expect(head).toHaveBeenCalledTimes(1);
+    });
+
     test('propagates RPC failures instead of returning zero balances', async () => {
         const rpc = client();
+        jest.spyOn(rpc, 'getBlockNumber').mockResolvedValue(100n);
         const failure = new Error('RPC unavailable');
         jest.spyOn(rpc, 'multicall').mockRejectedValue(failure);
         await expect(getErc20Balances(rpc, token, accounts)).rejects.toBe(failure);
@@ -49,6 +66,7 @@ describe('balance multicalls', () => {
             chain: mainnet,
             transport: custom({
                 request: async ({ method }) => {
+                    if (method === 'eth_blockNumber') return '0xffffff';
                     if (method !== 'eth_call') throw new Error(`Unexpected RPC ${method}`);
                     return encodeFunctionResult({
                         abi: aggregateAbi,
@@ -80,6 +98,7 @@ describe('balance multicalls', () => {
         const calls = jest.spyOn(rpc, 'multicall');
         expect(await getErc20Balances(rpc, token, [])).toEqual([]);
         expect(await getNativeBalances(rpc, [])).toEqual([]);
+        expect(await getAllBalances(rpc, [token], [])).toEqual({ nativeBalances: [], erc20Balances: [[]] });
         expect(calls).not.toHaveBeenCalled();
     });
 });
