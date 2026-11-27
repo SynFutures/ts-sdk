@@ -13,3 +13,5 @@ Migration:
   deposits, are rejected before signing; ordinary transactions on OP-stack chains sign as before.
 - Path components and `LEDGER_INDEX` reject malformed, fractional and out-of-range values instead of falling back to account zero.
 - The `session` option needs modern TypeScript module resolution for the Ledger SDK package exports.
+
+The adapter bundles its locked Ledger SDK dependencies so consumers get the audited UUID and WebSocket implementations on a clean install.

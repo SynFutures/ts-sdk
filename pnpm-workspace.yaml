@@ -3,6 +3,10 @@ packages:
   - 'packages/*'
   - '!**/test/**'
 
+# pnpm packs bundled dependencies from the package's own node_modules.
+nodeLinker: hoisted
+hoistingLimits: workspaces
+
 catalog:
     "@types/node": "22.20.4"
     "viem": "2.56.8"

@@ -20,7 +20,8 @@
         "verify:checks": "pnpm run verify:compatibility && pnpm run publint && pnpm run attw",
         "publint": "publint --pack npm",
         "attw": "npm --ignore-scripts exec -- attw --pack . --entrypoints .",
-        "verify:compatibility": "node scripts/verify-compatibility.cjs"
+        "verify:compatibility": "node scripts/verify-compatibility.cjs",
+        "verify:consumer": "node scripts/verify-consumer.cjs"
     },
     "dependencies": {
         "@ledgerhq/device-management-kit": "1.9.1",
@@ -43,5 +44,11 @@
     "engines": {
         "node": ">=22"
     },
-    "type": "commonjs"
+    "type": "commonjs",
+    "bundleDependencies": [
+        "@ledgerhq/device-management-kit",
+        "@ledgerhq/device-signer-kit-ethereum",
+        "@ledgerhq/device-transport-kit-node-hid",
+        "@ledgerhq/context-module"
+    ]
 }
