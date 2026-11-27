@@ -16,8 +16,7 @@ function dependencyVersion(from, parents, name) {
     return from(`${name}/package.json`).version;
 }
 
-try {
-    execFileSync('pnpm', ['pack', '--out', archive], { cwd: packageDir, env });
+function checkInstall() {
     writeFileSync(
         join(consumer, 'package.json'),
         JSON.stringify({
@@ -47,6 +46,15 @@ try {
         );
     }
     execFileSync('npm', ['audit', '--omit=dev'], { cwd: consumer, env, stdio: 'inherit' });
+}
+
+try {
+    const check = process.argv[2];
+    execFileSync('pnpm', ['pack', '--out', archive], { cwd: packageDir, env });
+    const options = { cwd: packageDir, env, stdio: 'inherit' };
+    if (!check || check === 'publint') execFileSync('pnpm', ['exec', 'publint', archive], options);
+    if (!check || check === 'attw') execFileSync('pnpm', ['exec', 'attw', archive, '--entrypoints', '.'], options);
+    if (!check) checkInstall();
 } finally {
     rmSync(consumer, { recursive: true, force: true });
 }

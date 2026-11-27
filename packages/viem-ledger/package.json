@@ -17,9 +17,9 @@
         "verify": "pnpm run lint && pnpm run format:check && pnpm run build && pnpm run verify:checks",
         "prepack": "pnpm run build",
         "lint": "oxlint --type-aware --deny-warnings .",
-        "verify:checks": "pnpm run verify:compatibility && pnpm run publint && pnpm run attw",
-        "publint": "publint --pack npm",
-        "attw": "npm --ignore-scripts exec -- attw --pack . --entrypoints .",
+        "verify:checks": "pnpm run verify:compatibility && pnpm run verify:consumer",
+        "publint": "node scripts/verify-consumer.cjs publint",
+        "attw": "node scripts/verify-consumer.cjs attw",
         "verify:compatibility": "node scripts/verify-compatibility.cjs",
         "verify:consumer": "node scripts/verify-consumer.cjs"
     },
