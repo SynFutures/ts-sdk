@@ -18,3 +18,4 @@ Migration:
 - Batch native and ERC-20 balances use one block across assets and pages and accept an explicit block number.
 - Token metadata exposes independently available symbol, name and decimals. Check each field before use.
 - Deployment artifacts require creation bytecode and use only its creation link references.
+- Node import and require share error classes, logger state and chain registries across public entries.

@@ -1,4 +1,4 @@
-import { BaseError, keccak256, UserRejectedRequestError } from 'viem';
+import { keccak256, UserRejectedRequestError } from 'viem';
 import type { Account, Address, Chain, Hash, Hex, WalletClient } from 'viem';
 import { sendTransaction } from 'viem/actions';
 import { TransactionSubmissionError, type TransactionIdentity } from './outcome';
@@ -22,7 +22,18 @@ function localTransactionHash(serialized: Hex, chain: Chain | undefined): Hash |
 }
 
 function isWalletRejection(error: unknown): boolean {
-    return error instanceof BaseError && error.walk((cause) => cause instanceof UserRejectedRequestError) !== null;
+    // The wallet may construct viem errors in a different module format than this package.
+    const seen = new Set<Error>();
+    for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
+        if (
+            cause.name === 'UserRejectedRequestError' &&
+            'code' in cause &&
+            cause.code === UserRejectedRequestError.code
+        )
+            return true;
+        seen.add(cause);
+    }
+    return false;
 }
 
 /** Submit through viem's sendTransaction and record which step failed. */

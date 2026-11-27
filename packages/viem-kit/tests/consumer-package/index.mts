@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import {
     createPublicClient,
     createWalletClient,
@@ -12,11 +13,12 @@ import {
     parseAbi,
     toHex,
 } from 'viem';
-import type { Address, Hash } from 'viem';
+import type { Address, Hash, TransactionReceipt } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
     assertTransactionSuccess,
     ChainKit,
+    ChainKitRegistry,
     LoggerFactory,
     createContractParser,
     sendContractTransaction,
@@ -35,6 +37,16 @@ assert.equal(utils.waitForParsedReceipt, undefined);
 
 assert.equal(TransactionRevertedError, utils.TransactionRevertedError);
 assert.equal(LoggerFactory, utils.LoggerFactory);
+const require = createRequire(import.meta.url);
+const cjs = require('@derivation-tech/viem-kit');
+const cjsUtils = require('@derivation-tech/viem-kit/utils');
+const failedReceipt = { status: 'reverted', transactionHash: '0x01' };
+assert.throws(() => utils.assertTransactionSuccess(failedReceipt as TransactionReceipt), cjs.TransactionRevertedError);
+assert.throws(() => cjsUtils.assertTransactionSuccess(failedReceipt), TransactionRevertedError);
+const registered = ChainKitRegistry.for('base');
+assert.equal(cjs.ChainKitRegistry.for('base'), registered);
+cjs.ChainKitRegistry.clearChain('base');
+assert.equal(ChainKitRegistry.has('base'), false);
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
 LoggerFactory.setLogger('consumer', logger);
 assert.equal(utils.LoggerFactory.getLogger('consumer'), logger);
@@ -235,6 +247,23 @@ for (const failure of ['prepare', 'send'] as const) {
     );
     assert.equal(rawTransactions.length, failure === 'prepare' ? 0 : 1);
 }
+
+const rejectingWallet = createWalletClient({
+    chain,
+    account: sender,
+    transport: custom({
+        async request({ method }) {
+            if (method === 'eth_chainId') return toHex(chain.id);
+            if (method === 'eth_sendTransaction') throw { code: 4001, message: 'User rejected the request.' };
+            throw new Error(`Unexpected mock RPC: ${method}`);
+        },
+    }),
+});
+await assert.rejects(
+    sendContractTransaction({ publicClient, walletClient: rejectingWallet }, request, { silent: true }),
+    (error: unknown) =>
+        error instanceof TransactionSubmissionError && error.phase === 'sign' && error.outcome === 'not-sent'
+);
 
 function checkInvalidArgs() {
     const invalid = {

@@ -9,6 +9,10 @@
     "types": "dist/index.d.cts",
     "exports": {
         ".": {
+            "node": {
+                "types": "./dist/index.d.cts",
+                "default": "./dist/index.cjs"
+            },
             "import": {
                 "types": "./dist/index.d.mts",
                 "default": "./dist/index.mjs"
@@ -20,6 +24,10 @@
             "default": "./dist/index.mjs"
         },
         "./abis": {
+            "node": {
+                "types": "./dist/abis/index.d.cts",
+                "default": "./dist/abis/index.cjs"
+            },
             "import": {
                 "types": "./dist/abis/index.d.mts",
                 "default": "./dist/abis/index.mjs"
@@ -31,6 +39,10 @@
             "default": "./dist/abis/index.mjs"
         },
         "./contracts": {
+            "node": {
+                "types": "./dist/contracts/index.d.cts",
+                "default": "./dist/contracts/index.cjs"
+            },
             "import": {
                 "types": "./dist/contracts/index.d.mts",
                 "default": "./dist/contracts/index.mjs"
@@ -42,6 +54,10 @@
             "default": "./dist/contracts/index.mjs"
         },
         "./utils": {
+            "node": {
+                "types": "./dist/utils/index.d.cts",
+                "default": "./dist/utils/index.cjs"
+            },
             "import": {
                 "types": "./dist/utils/index.d.mts",
                 "default": "./dist/utils/index.mjs"
@@ -53,6 +69,10 @@
             "default": "./dist/utils/index.mjs"
         },
         "./node": {
+            "node": {
+                "types": "./dist/node/index.d.cts",
+                "default": "./dist/node/index.cjs"
+            },
             "import": {
                 "types": "./dist/node/index.d.mts",
                 "default": "./dist/node/index.mjs"
