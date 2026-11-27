@@ -24,6 +24,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run verify
+      - run: pnpm audit --prod
+      - run: pnpm -C packages/viem-ledger run verify:consumer
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: v1.8.5

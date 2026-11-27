@@ -1,0 +1,52 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { createRequire } = require('node:module');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+
+const packageDir = resolve(__dirname, '..');
+const consumer = mkdtempSync(join(tmpdir(), 'viem-ledger-install-'));
+const archive = join(consumer, 'ledger.tgz');
+const name = require('../package.json').name;
+const env = { PATH: process.env.PATH, NPM_CONFIG_USERCONFIG: '/dev/null', pnpm_config_ignore_scripts: 'true' };
+
+function dependencyVersion(from, parents, name) {
+    for (const parent of parents) from = createRequire(from.resolve(parent));
+    return from(`${name}/package.json`).version;
+}
+
+try {
+    execFileSync('pnpm', ['pack', '--out', archive], { cwd: packageDir, env });
+    writeFileSync(
+        join(consumer, 'package.json'),
+        JSON.stringify({
+            private: true,
+            dependencies: { [name]: 'file:ledger.tgz', viem: require('viem/package.json').version },
+        })
+    );
+    execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {
+        cwd: consumer,
+        env,
+        stdio: 'inherit',
+    });
+    const installed = createRequire(join(consumer, 'package.json'));
+    assert.equal(typeof installed(name).ledgerToAccount, 'function');
+    const adapter = createRequire(installed.resolve(name));
+    // Compare the module each SDK actually loads, including ethers' nested WebSocket dependency.
+    for (const [parents, dependency] of [
+        [['@ledgerhq/device-management-kit'], 'uuid'],
+        [['@ledgerhq/device-transport-kit-node-hid'], 'uuid'],
+        [['@ledgerhq/device-signer-kit-ethereum', 'ethers'], 'ws'],
+        [['@ledgerhq/context-module', 'ethers'], 'ws'],
+    ]) {
+        assert.equal(
+            dependencyVersion(adapter, parents, dependency),
+            dependencyVersion(require, parents, dependency),
+            [...parents, dependency].join(' -> ')
+        );
+    }
+    execFileSync('npm', ['audit', '--omit=dev'], { cwd: consumer, env, stdio: 'inherit' });
+} finally {
+    rmSync(consumer, { recursive: true, force: true });
+}
