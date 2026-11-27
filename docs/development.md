@@ -52,10 +52,9 @@ compatibility. TypeScript continues to generate declarations using the existing 
 This removes Nx task caching and affected-project selection. Reconsider an orchestrator
 if measured build costs or a larger dependency graph make those features useful.
 
-TypeScript 6 is pinned through the workspace catalog. The bundled core uses
+TypeScript 7 is pinned through the workspace catalog. The bundled core uses
 `moduleResolution: bundler`; the directly emitted Ledger package uses `NodeNext`.
-Source roots and Node ambient types are explicit, and package configs do not use the
-removed-in-TypeScript-7 `baseUrl` option. Keep source, test, example, declaration and
+Source roots and Node ambient types are explicit. Keep source, test, example, declaration and
 packed-consumer checks together when upgrading the compiler.
 
 Oxlint scopes Node globals to scripts and configuration and enables type-aware

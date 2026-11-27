@@ -50,7 +50,7 @@ try {
     cpSync(join(packageDir, 'tests', 'consumer-package'), consumer, { recursive: true });
     writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
 
-    run(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json']);
+    run('pnpm', ['exec', 'tsc', '-p', join(consumer, 'tsconfig.json')], packageDir);
     run(process.execPath, ['--disallow-code-generation-from-strings', 'dist/index.mjs']);
     run(process.execPath, ['--disallow-code-generation-from-strings', 'index.cjs']);
 

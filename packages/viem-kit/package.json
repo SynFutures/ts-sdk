@@ -139,7 +139,7 @@
         "publint": "0.3.24",
         "typescript": "catalog:",
         "viem": "catalog:",
-        "tsdown": "0.23.0",
+        "tsdown": "0.23.7",
         "esbuild": "0.28.2",
         "@swc/core": "1.16.22",
         "@swc/jest": "0.2.39"
