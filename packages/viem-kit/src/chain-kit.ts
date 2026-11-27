@@ -1,11 +1,12 @@
 import type { Abi, Address, Chain, PublicClient, TransactionReceipt, WalletClient } from 'viem';
-import { createPublicClient, formatUnits, getAddress, http, parseUnits, zeroAddress } from 'viem';
+import { createPublicClient, formatUnits, getAddress, http, zeroAddress } from 'viem';
 import { AddressBook } from './utils/address-book';
 import { createERC20Parser } from './parsers/erc20';
 import { createWETHParser } from './parsers/weth';
 import { createDefaultParser } from './parsers/default';
 import { ParserRegistry } from './parsers/registry';
 import { getWrappedNativeToken } from './tokens/wrapped';
+import { parseExactUnits } from './tokens/amount';
 import { getCommonErc20Tokens } from './tokens/erc20';
 import type {
     Erc20TokenInfo,
@@ -205,7 +206,7 @@ export class ChainKit {
         const token = this.getErc20TokenInfo(tokenSymbolOrAddress);
         if (!token) throw new Error(`Token ${tokenSymbolOrAddress} not found in registry`);
 
-        return parseUnits(amount, token.decimals);
+        return parseExactUnits(amount, token.decimals);
     }
 
     // ==========================================

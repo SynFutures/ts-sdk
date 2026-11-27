@@ -87,6 +87,15 @@ describe('ChainKit', () => {
             expect(parsed).toBe(1500000n);
         });
 
+        test('parses exactly representable USDC amounts and rejects fractional base units', () => {
+            expect(kit.parseErc20Amount('1.000001', 'USDC')).toBe(1_000_001n);
+            expect(kit.parseErc20Amount('1.0000010000', 'USDC')).toBe(1_000_001n);
+            expect(kit.parseErc20Amount('-0.0000010', 'USDC')).toBe(-1n);
+            for (const amount of ['1.0000009', '0.0000004', '-0.0000004']) {
+                expect(() => kit.parseErc20Amount(amount, 'USDC')).toThrow('exceeds token precision');
+            }
+        });
+
         test('should throw error when parsing amount for unknown token', () => {
             expect(() => {
                 kit.parseErc20Amount('1.5', 'UNKNOWN');

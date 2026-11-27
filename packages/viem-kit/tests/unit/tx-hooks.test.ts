@@ -417,7 +417,14 @@ describe('wrapped-native instance configuration', () => {
             wrappedNativeToken: { address: target, symbol: 'WC', name: 'Wrapped Custom', decimals: 6 },
         });
         kit.registerErc20Token({ address: oldWrappedAddress, symbol: 'OLD', name: 'Old Wrapped', decimals: 6 });
-        await WETH.deposit(publicClient, walletClient, kit, '1.25');
+        await expect(WETH.deposit(publicClient, walletClient, kit, '1.0000009')).rejects.toThrow(
+            'exceeds token precision'
+        );
+        await expect(WETH.withdraw(publicClient, walletClient, kit, '0.0000004')).rejects.toThrow(
+            'exceeds token precision'
+        );
+        expect(sendTransaction).not.toHaveBeenCalled();
+        await WETH.deposit(publicClient, walletClient, kit, '1.2500000');
         expect(sendTransaction).toHaveBeenCalledWith(expect.objectContaining({ to: target, value: 1_250_000n }));
         await WETH.withdraw(publicClient, walletClient, kit, '1.25');
         expect(sendTransaction).toHaveBeenLastCalledWith(expect.objectContaining({ to: target }));

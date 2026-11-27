@@ -1,4 +1,4 @@
-import { parseUnits } from 'viem';
+import { parseExactUnits } from '../tokens/amount';
 import type { PublicClient, WalletClient, TransactionReceipt } from 'viem';
 import type { ChainKit } from '../chain-kit';
 import { sendContractTransaction } from '../utils/tx';
@@ -24,7 +24,7 @@ export async function deposit(
         throw new Error(`Wrapped native token not found for chain ${publicClient.chain?.id}`);
     }
 
-    const amountWei = parseUnits(amount, kit.nativeTokenInfo.decimals);
+    const amountWei = parseExactUnits(amount, kit.nativeTokenInfo.decimals);
 
     const sent = await sendContractTransaction(kitTxContext(publicClient, walletClient, kit), {
         address: wrappedTokenInfo.address,
