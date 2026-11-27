@@ -33,15 +33,15 @@ under the default `strictDepBuilds` policy. The default release-age protection s
 
 Keep one tool responsible for each job:
 
-| Tool                       | Responsibility                                                                      |
-| -------------------------- | ----------------------------------------------------------------------------------- |
-| pnpm                       | Install the locked dependency graph and run workspace scripts in dependency order   |
-| TypeScript (`tsc`)         | Check source, examples, test fixtures and consumer declaration compatibility        |
-| ESLint + typescript-eslint | Catch code-quality problems, including unhandled and misused Promises in SDK source |
-| Prettier                   | Format files; `eslint-config-prettier` disables conflicting lint rules              |
-| Jest 30                    | Run unit and Anvil tests with SWC transforming TypeScript                                                   |
-| tsdown                     | Produce the ESM and CJS bundles                                                     |
-| Changesets                 | Describe release changes and apply package versions                                 |
+| Tool                     | Responsibility                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| pnpm                     | Install the locked dependency graph and run workspace scripts in dependency order   |
+| TypeScript (`tsc`)       | Check source, examples, test fixtures and consumer declaration compatibility        |
+| Oxlint + oxlint-tsgolint | Catch code-quality problems, including unhandled and misused Promises in SDK source |
+| Prettier                 | Format workspace files                                                              |
+| Jest 30                  | Run unit and Anvil tests with SWC transforming TypeScript                           |
+| tsdown                   | Produce the ESM and CJS bundles                                                     |
+| Changesets               | Describe release changes and apply package versions                                 |
 
 There are currently two packages. Native pnpm recursion handles their build order,
 so the workspace does not need Nx configuration or its task/plugin dependency graph.
@@ -58,13 +58,12 @@ Source roots and Node ambient types are explicit, and package configs do not use
 removed-in-TypeScript-7 `baseUrl` option. Keep source, test, example, declaration and
 packed-consumer checks together when upgrading the compiler.
 
-The ESLint flat config scopes Node globals to scripts and configuration, applies
-recommended TypeScript rules to TypeScript files, and uses `projectService` only for
-SDK source to enable type-aware Promise checks. Compile-time negative fixtures may
+Oxlint scopes Node globals to scripts and configuration and enables type-aware
+floating and misused Promise checks in both packages’ SDK source. Compile-time negative fixtures may
 intentionally contain unused aliases. The core's no-`any` rule also covers its examples,
 so copied examples do not silently bypass type checking.
 
-ESLint and tsdown require newer Node patches than the SDK runtime does. The root engine
+Oxlint and tsdown require newer Node patches than the SDK runtime does. The root engine
 range describes development tooling; each published package declares its own runtime
 requirement. Developing on the pinned Node 24 version does not require consumers to
 upgrade to 24. Keep consumer tests on both supported LTS lines before changing that
@@ -84,7 +83,7 @@ builds. Package-level `verify` remains standalone; `verify:checks` requires a cu
 | `pnpm -C packages/viem-kit exec jest --config jest.config.cjs --runInBand tests/unit/chain-kit.test.ts` | One existing behavior suite; replace the path for the code being changed                                                      |
 | `pnpm -C packages/viem-kit run verify:types`                                                            | Source, all test files, type fixtures and example type checks                                                                 |
 | `pnpm run build`                                                                                        | Build all workspace packages                                                                                                  |
-| `pnpm run lint`                                                                                         | Check code with ESLint                                                                                                        |
+| `pnpm run lint`                                                                                         | Check code with type-aware Oxlint                                                                                             |
 | `pnpm run format:check`                                                                                 | Run the available package format checks                                                                                       |
 | `pnpm run format`                                                                                       | Rewrite files with the available package formatters                                                                           |
 | `pnpm run clean`                                                                                        | Remove package build outputs                                                                                                  |
@@ -214,11 +213,11 @@ read the generated `.changeset/*.md` file and inspect the release plan below. Cr
 writes only the changeset; it does not apply versions or publish. The native `add`
 command has no equivalent of the removed helper's `--dry-run`.
 
-| Command                    | Effect                                            |
-| -------------------------- | ------------------------------------------------- |
-| `pnpm run release:dry`      | Report the pending release plan without versioning |
-| `pnpm run release:version`  | Apply versions and refresh the lockfile            |
-| `pnpm run release`          | Publish already-versioned packages                |
+| Command                    | Effect                                             |
+| -------------------------- | -------------------------------------------------- |
+| `pnpm run release:dry`     | Report the pending release plan without versioning |
+| `pnpm run release:version` | Apply versions and refresh the lockfile            |
+| `pnpm run release`         | Publish already-versioned packages                 |
 
 Versioning changes tracked files; publishing writes to the registry. Review and verify
 version changes before publishing. The core postpublish hook can notify Slack through
