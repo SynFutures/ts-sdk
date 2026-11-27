@@ -6,7 +6,7 @@ import type { Erc20TokenInfo } from '../types';
  * Extracted from web3-context/packages/context/src/chain/*.json
  */
 // prettier-ignore
-export const WRAPPED_NATIVE_TOKENS: Record<number, Erc20TokenInfo> = {
+export const WRAPPED_NATIVE_TOKENS: Readonly<Record<number, Readonly<Erc20TokenInfo>>> = {
     // Ethereum Mainnet
     1: { address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', symbol: 'WETH', name: 'Wrapped Ether', decimals: 18 },
 
@@ -47,9 +47,12 @@ export const WRAPPED_NATIVE_TOKENS: Record<number, Erc20TokenInfo> = {
     143: { address: '0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A', symbol: 'WMON', name: 'Wrapped MON', decimals: 18 }, // Monad Mainnet
 };
 
+for (const token of Object.values(WRAPPED_NATIVE_TOKENS)) Object.freeze(token);
+Object.freeze(WRAPPED_NATIVE_TOKENS);
+
 /**
  * Get wrapped native token info for a chain
  */
-export function getWrappedNativeToken(chainId: number): Erc20TokenInfo | undefined {
+export function getWrappedNativeToken(chainId: number): Readonly<Erc20TokenInfo> | undefined {
     return WRAPPED_NATIVE_TOKENS[chainId];
 }

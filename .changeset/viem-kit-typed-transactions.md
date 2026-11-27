@@ -19,3 +19,4 @@ Migration:
 - Token metadata exposes independently available symbol, name and decimals. Check each field before use.
 - Deployment artifacts require creation bytecode and use only its creation link references.
 - Node import and require share error classes, logger state and chain registries across public entries.
+- Built-in token tables, lists and entries are read-only. Register overrides on a ChainKit instance.

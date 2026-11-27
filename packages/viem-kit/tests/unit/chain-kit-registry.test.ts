@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { defineChain } from 'viem';
 import { base } from 'viem/chains';
+import { ChainKit } from '../../src/chain-kit';
 import { ChainKitRegistry } from '../../src/chain-kit-registry';
-import { getCommonErc20Tokens } from '../../src/tokens/erc20';
-import { getWrappedNativeToken } from '../../src/tokens/wrapped';
+import { COMMON_ERC20_TOKENS, getCommonErc20Tokens } from '../../src/tokens/erc20';
+import { WRAPPED_NATIVE_TOKENS, getWrappedNativeToken } from '../../src/tokens/wrapped';
 
 describe('ChainKitRegistry', () => {
     afterEach(() => ChainKitRegistry.clear());
@@ -40,4 +41,19 @@ describe('ChainKitRegistry', () => {
         expect(getCommonErc20Tokens(Number.MAX_SAFE_INTEGER)).toEqual([]);
         expect(getWrappedNativeToken(Number.MAX_SAFE_INTEGER)).toBeUndefined();
     });
+});
+
+test('exported token defaults and their getters cannot change future kits', () => {
+    const original = new ChainKit(base);
+    const tokens = getCommonErc20Tokens(base.id);
+    const usdc = tokens.find((token) => token.symbol === 'USDC')!;
+    expect(Reflect.set(usdc, 'decimals', 18)).toBe(false);
+    expect(Reflect.set(tokens, 0, usdc)).toBe(false);
+    expect(Reflect.set(COMMON_ERC20_TOKENS, base.id, [])).toBe(false);
+    expect(Reflect.set(getWrappedNativeToken(base.id)!, 'decimals', 0)).toBe(false);
+    expect(Reflect.set(WRAPPED_NATIVE_TOKENS, base.id, usdc)).toBe(false);
+    for (const kit of [original, new ChainKit(base)]) {
+        expect(kit.getErc20TokenInfo(usdc.address)?.decimals).toBe(6);
+        expect(kit.wrappedNativeTokenInfo?.decimals).toBe(18);
+    }
 });

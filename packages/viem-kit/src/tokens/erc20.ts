@@ -6,7 +6,7 @@ import type { Erc20TokenInfo } from '../types';
  * Extracted from web3-context/packages/context/src/chain/*.json
  */
 // prettier-ignore
-export const COMMON_ERC20_TOKENS: Record<number, Erc20TokenInfo[]> = {
+export const COMMON_ERC20_TOKENS: Readonly<Record<number, readonly Readonly<Erc20TokenInfo>[]>> = {
     // Monad mainnet
     143: [
         { symbol: "AUSD", name: "AUSD", address: "0x00000000eFE302BEAA2b3e6e1b18d08D69a9012a", decimals: 6 },
@@ -297,9 +297,15 @@ export const COMMON_ERC20_TOKENS: Record<number, Erc20TokenInfo[]> = {
 
 };
 
+for (const tokens of Object.values(COMMON_ERC20_TOKENS)) {
+    for (const token of tokens) Object.freeze(token);
+    Object.freeze(tokens);
+}
+Object.freeze(COMMON_ERC20_TOKENS);
+
 /**
  * Get common ERC20 tokens for a chain
  */
-export function getCommonErc20Tokens(chainId: number): Erc20TokenInfo[] {
+export function getCommonErc20Tokens(chainId: number): readonly Readonly<Erc20TokenInfo>[] {
     return COMMON_ERC20_TOKENS[chainId] ?? [];
 }
