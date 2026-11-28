@@ -8,7 +8,7 @@ import {
     type ExecuteDeviceActionReturnType,
 } from '@ledgerhq/device-management-kit';
 import { nodeHidTransportFactory } from '@ledgerhq/device-transport-kit-node-hid';
-import { filter, firstValueFrom, map, timeout } from 'rxjs';
+import { filter, firstValueFrom, map, timeout, TimeoutError } from 'rxjs';
 
 export interface LedgerSession {
     dmk: DeviceManagementKit;
@@ -44,6 +44,18 @@ export function inSession<T>(session: LedgerSession, operation: () => Promise<T>
     return result;
 }
 
+function deviceError(error: unknown, context: string): Error {
+    if (error instanceof Error) return error;
+    const { _tag, errorCode, message } = (typeof error === 'object' && error !== null ? error : {}) as Record<
+        string,
+        unknown
+    >;
+    const detail = [_tag, errorCode === undefined ? undefined : `[${String(errorCode)}]`, message]
+        .filter((part) => typeof part === 'string' && part.length > 0)
+        .join(' ');
+    return new Error(detail ? `${context}: ${detail}` : context, { cause: error });
+}
+
 export async function runAction<T>(
     action: ExecuteDeviceActionReturnType<T, unknown, unknown>,
     timeoutMs: number
@@ -60,9 +72,7 @@ export async function runAction<T>(
                 map((state) => {
                     if (state.status === DeviceActionStatus.Completed) return state.output;
                     if (state.status === DeviceActionStatus.Error) {
-                        throw state.error instanceof Error
-                            ? state.error
-                            : new Error('Ledger device action failed', { cause: state.error });
+                        throw state.error;
                     }
                     throw new Error('Ledger device action stopped');
                 }),
@@ -71,8 +81,16 @@ export async function runAction<T>(
         );
     } catch (error) {
         // Unsubscribe alone does not cancel the underlying device action.
-        action.cancel();
-        throw error;
+        try {
+            action.cancel();
+        } catch (cancelError) {
+            throw new AggregateError([error, cancelError], 'Ledger device action and cancellation failed', {
+                cause: error,
+            });
+        }
+        if (error instanceof TimeoutError)
+            throw new Error(`Ledger device action timed out after ${timeoutMs} ms`, { cause: error });
+        throw deviceError(error, 'Ledger device action failed');
     }
 }
 
@@ -127,6 +145,14 @@ async function connect(): Promise<OwnedSession> {
         const device = await (async () => {
             try {
                 return await firstValueFrom(dmk.startDiscovering({}).pipe(timeout({ first: 10_000 })));
+            } catch (error) {
+                if (
+                    error instanceof TimeoutError ||
+                    (error as { _tag?: string } | null)?._tag === 'NoAccessibleDeviceError'
+                ) {
+                    throw new Error('Ledger device not found. Connect and unlock the device.', { cause: error });
+                }
+                throw deviceError(error, 'Ledger discovery failed');
             } finally {
                 await dmk.stopDiscovering();
             }
@@ -135,7 +161,7 @@ async function connect(): Promise<OwnedSession> {
         return { dmk, sessionId, close };
     } catch (error) {
         close();
-        throw error;
+        throw deviceError(error, 'Ledger connection failed');
     }
 }
 

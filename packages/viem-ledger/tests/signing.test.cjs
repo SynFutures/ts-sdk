@@ -227,7 +227,7 @@ test('a chain serializer with a different encoding fails before any device actio
 for (const [name, stream, pattern] of [
     ['stopped', () => of({ status: Status.Stopped }), /stopped/],
     ['empty completion', () => EMPTY, /no elements/],
-    ['never completes', () => NEVER, /Timeout/],
+    ['never completes', () => NEVER, /timed out after 20 ms/],
 ]) {
     test(`${name} rejects, cancels, and releases the operation queue`, async (t) => {
         const { session, sign } = device(t);
@@ -263,7 +263,7 @@ test('pending states neither complete a signature nor extend its deadline; subsc
         }),
         cancel() {},
     }));
-    await assert.rejects(account.signMessage({ message: 'pending' }), /Timeout/);
+    await assert.rejects(account.signMessage({ message: 'pending' }), /timed out after 20 ms/);
     assert.equal(dispose.mock.callCount(), 1);
 });
 
@@ -365,4 +365,15 @@ test('Ethereum signing disables both event reporters while retaining the clear-s
     assert.equal(signed.mock.callCount(), 0);
     assert.equal(context.getContexts, DefaultContextModule.prototype.getContexts);
     assert.equal(context.getTypedDataFilters, DefaultContextModule.prototype.getTypedDataFilters);
+});
+
+test('DMK rejection preserves the status code, tag and original cause', async (t) => {
+    const { session, sign } = device(t);
+    const account = await ledgerToAccount({ session });
+    const failure = { _tag: 'DeviceActionError', errorCode: '6985', message: 'user refused' };
+    sign.mock.mockImplementationOnce(() => ({ observable: of({ status: Status.Error, error: failure }), cancel() {} }));
+    await assert.rejects(
+        account.signMessage({ message: 'reject' }),
+        (e) => e.message.includes('DeviceActionError [6985] user refused') && e.cause === failure
+    );
 });

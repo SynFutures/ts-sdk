@@ -144,3 +144,11 @@ test('Linux HID enumeration selects the APDU interface in either enumeration ord
         { stdio: 'inherit' }
     );
 });
+
+test('inaccessible devices give actionable discovery errors and release the manager', async (t) => {
+    const { dmk } = device(t);
+    const error = { _tag: 'NoAccessibleDeviceError' };
+    dmk.startDiscovering.mock.mockImplementationOnce(() => throwError(() => error));
+    await assert.rejects(getDefaultSession(), (e) => /Connect and unlock/.test(e.message) && e.cause === error);
+    assert.equal(dmk.close.mock.callCount(), 1);
+});
