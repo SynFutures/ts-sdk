@@ -1,27 +1,31 @@
 #!/usr/bin/env node
-"use strict";
+'use strict';
 
-const https = require("https");
-const { readFileSync } = require("fs");
-const { resolve } = require("path");
+const https = require('https');
+const { readFileSync } = require('fs');
+const { resolve } = require('path');
 
-function getPackageMetadata() {
-    const packageJsonPath = resolve(process.cwd(), "package.json");
-    try {
-        const raw = readFileSync(packageJsonPath, "utf8");
-        return JSON.parse(raw);
-    } catch (error) {
-        console.error(`[slack-notify] Unable to read package.json at ${packageJsonPath}: ${error.message}`);
-        return null;
+function getPublishedPackages(rawPublished) {
+    // Source-package postpublish hooks run from the package directory.
+    const entries =
+        rawPublished === undefined
+            ? [JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'))]
+            : JSON.parse(rawPublished);
+    if (!Array.isArray(entries)) throw new TypeError('Expected a published package list');
+
+    const packages = new Set();
+    for (const pkg of entries) {
+        if (typeof pkg?.name === 'string' && pkg.name.trim() && typeof pkg.version === 'string' && pkg.version.trim()) {
+            packages.add(pkg.name.trim() + '@' + pkg.version.trim());
+        }
     }
+    return packages;
 }
 
-function buildPayload(pkg, extraText) {
-    const baseText = `📦 *${pkg.name}@${pkg.version}* has just been published to npm.`;
-    if (extraText) {
-        return { text: `${baseText}\n${extraText}` };
-    }
-    return { text: baseText };
+function buildPayload(packages, extraText) {
+    const lines = Array.from(packages, (pkg) => `📦 *${pkg}* has just been published to npm.`);
+    if (extraText) lines.push(extraText);
+    return { text: lines.join('\n') };
 }
 
 function postToSlack(webhookUrl, payload) {
@@ -30,12 +34,14 @@ function postToSlack(webhookUrl, payload) {
             const request = https.request(
                 webhookUrl,
                 {
-                    method: "POST",
+                    method: 'POST',
+                    signal: AbortSignal.timeout(10_000),
                     headers: {
-                        "Content-Type": "application/json"
+                        'Content-Type': 'application/json',
                     },
                 },
                 (response) => {
+                    response.resume();
                     const status = response.statusCode ?? 0;
                     if (status >= 200 && status < 300) {
                         resolvePromise({ ok: true });
@@ -46,43 +52,43 @@ function postToSlack(webhookUrl, payload) {
                 }
             );
 
-            request.on("error", (err) => {
-                console.error(`[slack-notify] Failed to reach Slack webhook: ${err.message}`);
+            request.on('error', (err) => {
+                console.error(`[slack-notify] Failed to reach Slack webhook: ${err.code || 'request error'}`);
                 resolvePromise({ ok: false });
             });
 
             request.write(JSON.stringify(payload));
             request.end();
         } catch (error) {
-            console.error(`[slack-notify] Unexpected error: ${error.message}`);
+            console.error(`[slack-notify] Unexpected error: ${error.code || 'request error'}`);
             resolvePromise({ ok: false });
         }
     });
 }
 
-async function main() {
-    const webhookUrl = process.env.SLACK_WEBHOOK_URL;
-    if (!webhookUrl) {
-        console.warn("[slack-notify] SLACK_WEBHOOK_URL not set; skipping Slack notification.");
+async function main(env = process.env) {
+    const webhookUrl = env.SLACK_WEBHOOK_URL?.trim();
+    if (!webhookUrl) return;
+
+    let packages;
+    try {
+        packages = getPublishedPackages(env.PUBLISHED_PACKAGES);
+    } catch {
+        console.warn('[slack-notify] Could not read published package metadata; skipping notification.');
         return;
     }
+    if (!packages.size) return;
 
-    const pkg = getPackageMetadata();
-    if (!pkg) {
-        console.warn("[slack-notify] Package metadata unavailable; skipping Slack notification.");
-        return;
-    }
-
-    const extraText = process.env.SLACK_MESSAGE_SUFFIX;
-    const payload = buildPayload(pkg, extraText);
-    const result = await postToSlack(webhookUrl, payload);
+    const result = await postToSlack(webhookUrl, buildPayload(packages, env.SLACK_MESSAGE_SUFFIX));
     if (result.ok) {
-        console.log("[slack-notify] Slack notification sent.");
+        console.log('[slack-notify] Slack notification sent.');
     } else {
-        console.warn("[slack-notify] Slack notification failed.");
+        console.warn('[slack-notify] Slack notification failed.');
     }
 }
 
-main().catch((error) => {
-    console.error(`[slack-notify] Fatal error: ${error.message}`);
-});
+if (require.main === module) {
+    main().catch(() => console.error('[slack-notify] Could not send Slack notification.'));
+}
+
+module.exports = { main };

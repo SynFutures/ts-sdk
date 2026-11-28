@@ -15,7 +15,8 @@
     - ChainKit: construct with `new ChainKit(chain, { publicClient, wrappedNativeToken, addressNames })` instead of assigning `kit.publicClient` or mutating `WRAPPED_NATIVE_TOKENS`. `wrappedNativeToken: null` disables wrapped-native metadata; handle a missing `wrappedNativeTokenInfo`.
     - Node tooling moves to `@derivation-tech/viem-kit/node`: `getAccount`, `expandSignerIdPattern`, address resolution, `ArtifactHelper`, `deployArtifact` and `deployBytecode`. `FoundryHelper` is removed; use `ArtifactHelper`. Deployment `confirmations` is removed; use `wait.confirmations` (default 2).
     - Removed: the ABC testnet (`abctest`, `./chains`), token defaults for Goerli, Berachain bArtio and local chain 31337, and the `waitForParsedReceipt` / `diagnoseReceipt` exports.
-    - Behavior: balance multicall helpers reject failed calls instead of returning zero. Artifact linking requires exact 20-byte addresses and prefers source-qualified library names. `LoggerFactory.setLogger` overrides a name at every log level. A request `dataSuffix` replaces the wallet client's default suffix, as in viem. Without a request or kit chain, transactions use the wallet client's chain, including its serializers, before the public client's.
+    - Behavior: balance multicall helpers reject failed calls instead of returning zero. Artifact linking requires exact 20-byte addresses and source-qualified mappings for libraries that share a name. `LoggerFactory.setLogger` overrides a name at every log level. A request `dataSuffix` replaces the wallet client's default suffix, as in viem. `deployArtifact` and `deployBytecode` append the wallet's `dataSuffix` once, after the constructor arguments. Without a request or kit chain, transactions use the wallet client's chain, including its serializers, before the public client's.
+    - `getAccount` caches software accounts per `ChainKit`. Ledger lookups reacquire the account on each call. Concurrent requests for the same path on the same kit share one lookup. A device returning a different address for an existing signer binding is rejected.
 
     - Batch native and ERC-20 balances use one block across assets and pages and accept an explicit block number.
     - Token metadata exposes independently available symbol, name and decimals. Check each field before use.
@@ -30,6 +31,12 @@
 
 - Updated dependencies [6be0cef]
     - @derivation-tech/viem-ledger@1.0.0
+
+## 0.2.2
+
+### Patch Changes
+
+- `ChainKitRegistry.for()` accepts case-insensitive chain names and prefers an exact match.
 
 ## 0.2.1
 

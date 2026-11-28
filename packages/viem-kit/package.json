@@ -2,6 +2,12 @@
     "name": "@derivation-tech/viem-kit",
     "version": "1.0.0",
     "description": "Viem-based web3 kit with address book, contract parsers, and tx handling",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/derivation-tech/ts-sdk.git",
+        "directory": "packages/viem-kit"
+    },
     "type": "commonjs",
     "sideEffects": false,
     "main": "dist/index.cjs",
@@ -103,6 +109,8 @@
     "files": [
         "dist",
         "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
         "docs"
     ],
     "scripts": {

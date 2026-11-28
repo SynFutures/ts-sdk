@@ -43,3 +43,10 @@ jobs:
         env:
           PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/.npmrc
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Notify Slack
+        if: success() && steps.changesets.outputs.published == 'true'
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_MESSAGE_SUFFIX: ${{ vars.SLACK_MESSAGE_SUFFIX }}
+          PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.published-packages }}
+        run: node scripts/slack-notify.js

@@ -2,11 +2,19 @@
     "name": "@derivation-tech/viem-ledger",
     "version": "1.0.0",
     "description": "Ledger helpers for viem accounts",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/derivation-tech/ts-sdk.git",
+        "directory": "packages/viem-ledger"
+    },
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
     "files": [
         "dist",
-        "README.md"
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE"
     ],
     "scripts": {
         "build": "pnpm run clean && tsc -p tsconfig.json",
@@ -16,6 +24,7 @@
         "format:check": "prettier --check \"{src,tests,scripts}/**/*.{ts,cjs}\" \"*.{json,md}\"",
         "verify": "pnpm run lint && pnpm run format:check && pnpm run build && pnpm run verify:checks",
         "prepack": "pnpm run build",
+        "postpublish": "node ../../scripts/slack-notify.js",
         "lint": "oxlint --type-aware --deny-warnings .",
         "verify:checks": "pnpm run verify:compatibility && pnpm run verify:consumer",
         "publint": "node scripts/verify-consumer.cjs publint",

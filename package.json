@@ -18,7 +18,7 @@
         "build": "pnpm -r run build",
         "verify": "pnpm run lint && pnpm run format:check && pnpm run test:release && pnpm run build && pnpm -r --if-present run verify:checks",
         "release:version": "changeset version && pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile",
-        "test:release": "node --test scripts/tests/release.test.cjs"
+        "test:release": "node --test scripts/tests/*.test.cjs"
     },
     "devDependencies": {
         "@changesets/cli": "^3.0.3",

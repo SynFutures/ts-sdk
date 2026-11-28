@@ -38,13 +38,13 @@ when they share a chain ID.
 
 ## Package entries
 
-| Entry                                 | Contents                                                                          |
-| ------------------------------------- | --------------------------------------------------------------------------------- |
-| `@derivation-tech/viem-kit`           | ChainKit, parsers, transactions, ERC20/WETH/Multicall and common viem utilities   |
-| `@derivation-tech/viem-kit/utils`     | Transactions, errors, address book and logging                                    |
-| `@derivation-tech/viem-kit/abis`      | WETH and Multicall ABIs                                                           |
-| `@derivation-tech/viem-kit/contracts` | ERC20, WETH and Multicall helpers                                                 |
-| `@derivation-tech/viem-kit/node`      | Environment accounts, address resolution, artifacts, Foundry and deployment tools |
+| Entry                                 | Contents                                                                           |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| `@derivation-tech/viem-kit`           | ChainKit, parsers, transactions, ERC20/WETH/Multicall and common viem utilities    |
+| `@derivation-tech/viem-kit/utils`     | Transactions, errors, address book and logging                                     |
+| `@derivation-tech/viem-kit/abis`      | WETH and Multicall ABIs                                                            |
+| `@derivation-tech/viem-kit/contracts` | ERC20, WETH and Multicall helpers                                                  |
+| `@derivation-tech/viem-kit/node`      | Environment accounts, address resolution, `ArtifactHelper` and contract deployment |
 
 Entries support ESM and CommonJS on Node.js 22 or newer. Core entries can be
 bundled for browsers without Node tooling. Deep imports into `dist` or internal
@@ -55,4 +55,4 @@ Ledger signer is requested.
 
 - [Chains, tokens and parsers](docs/chains-and-parsers.md): instance ownership, wrapped-native metadata, registries and balance queries.
 - [Transactions](docs/transactions.md): typed writes, receipts, replacements, diagnostics, errors, logging and local batches.
-- [Node tools](docs/node-tools.md): environment signers, artifacts and deployment.
+- [Node tools](docs/node-tools.md): environment signers, Foundry and Hardhat artifact loading, and deployment.
