@@ -7,6 +7,7 @@ package-lock.json
 
 # Build, test and tool outputs
 dist/
+.publish/
 build-test/
 build/Release/
 coverage/
