@@ -1,4 +1,4 @@
-import type { Account } from 'viem';
+import { isAddressEqual, type Account } from 'viem';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import type { ChainKit } from '../chain-kit';
 
@@ -25,8 +25,17 @@ export function isLedgerSignerId(value: string): boolean {
     return /^ledger(?::|$)/i.test(value.trim());
 }
 
-// Account derivation and address registration share the owning kit's lifetime.
+// Software accounts are stable for the owning kit. Ledger accounts belong to the current device session.
 const accountCaches = new WeakMap<ChainKit, Map<string, Promise<Account>>>();
+
+function accountCache(kit: ChainKit): Map<string, Promise<Account>> {
+    let cache = accountCaches.get(kit);
+    if (!cache) {
+        cache = new Map();
+        accountCaches.set(kit, cache);
+    }
+    return cache;
+}
 
 function cachedAccount(
     kit: ChainKit,
@@ -34,11 +43,7 @@ function cachedAccount(
     derive: () => Account | Promise<Account>,
     register: (account: Account) => void
 ): Promise<Account> {
-    let cache = accountCaches.get(kit);
-    if (!cache) {
-        cache = new Map();
-        accountCaches.set(kit, cache);
-    }
+    const cache = accountCache(kit);
     const cached = cache.get(cacheKey);
     if (cached) return cached;
 
@@ -67,18 +72,22 @@ export async function getAccount(kit: ChainKit, signerIdOrPrivateKeyName: string
     if (isLedgerSignerId(trimmed)) {
         const { deriveLedgerPath, ledgerToAccount } = await loadLedgerModule();
         const { path } = deriveLedgerPath({ signerId: trimmed });
-        return cachedAccount(
-            kit,
-            `ledger:${path}`,
-            () => ledgerToAccount({ signerId: trimmed }),
-            (account) => {
-                // A Ledger address or signer ID may already be bound elsewhere; keep the existing binding.
-                const { addressBook } = kit;
-                if (!addressBook.hasAddress(account.address) && !addressBook.hasName(trimmed)) {
-                    kit.registerAddressName(account.address, trimmed);
-                }
-            }
-        );
+        const cache = accountCache(kit);
+        const key = `ledger:${path}`;
+        let pending = cache.get(key);
+        if (!pending) {
+            pending = ledgerToAccount({ signerId: trimmed }).finally(() => cache.delete(key));
+            cache.set(key, pending);
+        }
+        const account = await pending;
+        const registered = kit.addressBook.getNamedAddress(trimmed);
+        if (registered && !isAddressEqual(registered, account.address)) {
+            throw new Error(
+                `Ledger signer '${trimmed}' is bound to ${registered}, but the device returned ${account.address}.`
+            );
+        }
+        if (!kit.addressBook.hasAddress(account.address)) kit.registerAddressName(account.address, trimmed);
+        return account;
     }
 
     if (!trimmed) throw new Error('Signer name cannot be empty');
