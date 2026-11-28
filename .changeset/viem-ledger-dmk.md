@@ -12,6 +12,10 @@ Migration:
 - Transactions whose chain serializer encodes them differently from the standard Ethereum encoding, such as OP-stack
   deposits, are rejected before signing; ordinary transactions on OP-stack chains sign as before.
 - Path components and `LEDGER_INDEX` reject malformed, fractional and out-of-range values instead of falling back to account zero.
+- Explicit paths must be full derivation paths. Use either `index`/`basePath` or `signerId`/`path`.
+- EIP-4844 signatures cover the transaction body. The returned network transaction retains its blob sidecars.
+- Transaction and typed-data signing disable signing-event reports. Clear-signing metadata lookups still use the application’s optional origin token.
+- Linux discovery selects the APDU interface on multi-interface devices. Reopening after a lost DMK session creates a fresh connection, and device errors include available status codes.
 - The `session` option needs modern TypeScript module resolution for the Ledger SDK package exports.
 
 The adapter bundles its locked Ledger SDK dependencies so consumers get the audited UUID and WebSocket implementations on a clean install.

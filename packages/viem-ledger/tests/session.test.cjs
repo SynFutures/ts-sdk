@@ -152,3 +152,36 @@ test('inaccessible devices give actionable discovery errors and release the mana
     await assert.rejects(getDefaultSession(), (e) => /Connect and unlock/.test(e.message) && e.cause === error);
     assert.equal(dmk.close.mock.callCount(), 1);
 });
+
+test('a missing DMK session is closed and rediscovered only on a new connection request', async (t) => {
+    const { dmk } = device(t);
+    const first = await getDefaultSession();
+    t.mock.method(dmk, 'getConnectedDevice').mock.mockImplementationOnce(() => {
+        throw { _tag: 'DeviceSessionNotFound' };
+    });
+    const second = await getDefaultSession();
+    assert.notEqual(first, second);
+    assert.equal(dmk.connect.mock.callCount(), 2);
+    assert.equal(dmk.close.mock.callCount(), 1);
+    dmk.disconnect.mock.mockImplementationOnce(async () => {
+        throw { _tag: 'DeviceSessionNotFound' };
+    });
+    await disconnectLedger();
+    await disconnectLedger();
+    assert.equal(dmk.close.mock.callCount(), 2);
+});
+
+test('opening a new session waits for the previous HID connection to finish closing', async (t) => {
+    const { dmk } = device(t);
+    const first = await getDefaultSession();
+    const { promise, resolve } = Promise.withResolvers();
+    dmk.disconnect.mock.mockImplementationOnce(() => promise);
+    const closing = disconnectLedger();
+    const opening = getDefaultSession();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(dmk.connect.mock.callCount(), 1);
+    resolve();
+    await closing;
+    assert.notEqual(await opening, first);
+    await disconnectLedger();
+});

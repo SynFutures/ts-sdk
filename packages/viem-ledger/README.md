@@ -112,8 +112,8 @@ validation options remain supported. The returned object remains a viem local ac
 Without `session`, discovery selects the first available USB Ledger and has a
 10-second discovery deadline (unavailable devices may fail sooner). Call and await `disconnectLedger()` when finished, before
 opening another default connection. It waits for queued work and closes only the
-helper-owned connection. After unplugging or switching devices, disconnect and create
-a new account; old accounts do not silently switch devices.
+helper-owned connection. Creating a new account after a missing DMK session starts a new discovery. Old accounts
+remain bound to their original session. Linux discovery uses the Ledger APDU interface.
 
 Applications that already manage device selection can supply a connected DMK session:
 

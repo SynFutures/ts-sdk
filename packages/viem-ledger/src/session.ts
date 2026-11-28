@@ -18,23 +18,30 @@ export interface LedgerSession {
 interface OwnedSession extends LedgerSession {
     close(): void;
 }
-let defaultSession: Promise<OwnedSession> | undefined;
+// Serialize ownership changes independently of each device's signing queue.
+let defaultSession = Promise.resolve<OwnedSession | undefined>(undefined);
 const queues = new WeakMap<DeviceManagementKit, Map<DeviceSessionId, Promise<unknown>>>();
 
 /** Serialize confirmation and signing together, including accounts sharing an injected session. */
 export function inSession<T>(session: LedgerSession, operation: () => Promise<T>): Promise<T> {
+    return enqueue(session, () => {
+        try {
+            session.dmk.getConnectedDevice({ sessionId: session.sessionId });
+        } catch (error) {
+            throw deviceError(error, 'Ledger session is disconnected');
+        }
+        return operation();
+    });
+}
+
+function enqueue<T>(session: LedgerSession, operation: () => Promise<T>): Promise<T> {
     let sessions = queues.get(session.dmk);
     if (!sessions) {
         sessions = new Map();
         queues.set(session.dmk, sessions);
     }
     const previous = sessions.get(session.sessionId) ?? Promise.resolve();
-    const result = previous
-        .catch(() => undefined)
-        .then(() => {
-            session.dmk.getConnectedDevice({ sessionId: session.sessionId });
-            return operation();
-        });
+    const result = previous.catch(() => undefined).then(operation);
     sessions.set(session.sessionId, result);
     void result
         .finally(() => {
@@ -85,7 +92,7 @@ export async function runAction<T>(
             action.cancel();
         } catch (cancelError) {
             throw new AggregateError([error, cancelError], 'Ledger device action and cancellation failed', {
-                cause: error,
+                cause: cancelError,
             });
         }
         if (error instanceof TimeoutError)
@@ -95,14 +102,24 @@ export async function runAction<T>(
 }
 
 export function getDefaultSession(): Promise<LedgerSession> {
-    if (!defaultSession) {
-        const pending = connect().catch((error) => {
-            if (defaultSession === pending) defaultSession = undefined;
-            throw error;
-        });
-        defaultSession = pending;
-    }
-    return defaultSession;
+    const next = defaultSession.then(async (session) => {
+        if (session) {
+            try {
+                session.dmk.getConnectedDevice({ sessionId: session.sessionId });
+                return session;
+            } catch (error) {
+                await enqueue(session, async () => session.close());
+                if (!missingSession(error)) throw deviceError(error, 'Could not check Ledger session');
+            }
+        }
+        return connect();
+    });
+    defaultSession = next.catch(() => undefined);
+    return next;
+}
+
+function missingSession(error: unknown): boolean {
+    return (error as { _tag?: string } | null)?._tag === 'DeviceSessionNotFound';
 }
 
 async function connect(): Promise<OwnedSession> {
@@ -166,14 +183,22 @@ async function connect(): Promise<OwnedSession> {
 }
 
 /** Close the shared HID connection after queued operations. Injected sessions remain caller-owned. */
-export async function disconnectLedger(): Promise<void> {
-    const pending = defaultSession;
-    defaultSession = undefined;
-    if (!pending) return;
-    const session = await pending;
-    try {
-        await inSession(session, () => session.dmk.disconnect({ sessionId: session.sessionId }));
-    } finally {
-        session.close();
-    }
+export function disconnectLedger(): Promise<void> {
+    const closed = defaultSession.then((session) => {
+        if (!session) return;
+        return enqueue(session, async () => {
+            try {
+                await session.dmk.disconnect({ sessionId: session.sessionId });
+            } catch (error) {
+                if (!missingSession(error)) throw deviceError(error, 'Ledger disconnect failed');
+            } finally {
+                session.close();
+            }
+        });
+    });
+    defaultSession = closed.then(
+        () => undefined,
+        () => undefined
+    );
+    return closed;
 }
