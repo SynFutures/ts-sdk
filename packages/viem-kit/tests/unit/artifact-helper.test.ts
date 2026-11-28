@@ -31,6 +31,24 @@ describe('artifact library resolution', () => {
         expect(loadArtifact(artifact, { Lib: firstLibrary }).bytecode).toBe(`0x6000${firstLibrary.slice(2)}00`);
     });
 
+    test('requires source-qualified addresses when creation code references two libraries with the same name', () => {
+        const bytecode = '0x' + '00'.repeat(40);
+        const linkReferences = {
+            'A.sol': { Lib: [{ start: 0, length: 20 }] },
+            'B.sol': { Lib: [{ start: 20, length: 20 }] },
+        };
+        for (const fields of [{ bytecode, linkReferences }, { bytecode: { object: bytecode, linkReferences } }]) {
+            const input = { abi: [], ...fields };
+            expect(() => loadArtifact(input, { Lib: firstLibrary })).toThrow(/Ambiguous.*A.sol:Lib/);
+            expect(() => loadArtifact(input, { 'A.sol:Lib': firstLibrary, Lib: secondLibrary })).toThrow(
+                /Ambiguous.*B.sol:Lib/
+            );
+            expect(loadArtifact(input, { 'A.sol:Lib': firstLibrary, 'B.sol:Lib': secondLibrary }).bytecode).toBe(
+                firstLibrary + secondLibrary.slice(2)
+            );
+        }
+    });
+
     test('rejects a mapping for a different source file or an inherited key', () => {
         expect(() => loadArtifact(artifact, { 'A.sol:Lib': firstLibrary })).toThrow('Missing link reference');
         expect(() => loadArtifact(artifact, Object.create({ Lib: firstLibrary }))).toThrow('Missing link reference');

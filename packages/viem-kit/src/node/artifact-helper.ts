@@ -94,20 +94,26 @@ export function loadArtifact(jsonInput: JsonInput, linkReferenceMap: Record<stri
     // 2) If structured refs exist, apply them using linkReferenceMap.
     //    linkReferenceMap keys can be 'LibName' or 'path/To/File.sol:LibName'.
     if (structuredRefs && Object.keys(structuredRefs).length > 0) {
+        const seen = new Set<string>();
+        const ambiguous = new Set<string>();
+        for (const libraries of Object.values(structuredRefs)) {
+            for (const name of Object.keys(libraries)) {
+                if (seen.has(name)) ambiguous.add(name);
+                seen.add(name);
+            }
+        }
         for (const fileKey of Object.keys(structuredRefs)) {
             const libs = structuredRefs[fileKey];
             for (const libName of Object.keys(libs)) {
                 // Structured references identify the source file; never match a different file by suffix.
                 const qualifiedName = `${fileKey}:${libName}`;
-                const provided = Object.hasOwn(linkReferenceMap, qualifiedName)
-                    ? linkReferenceMap[qualifiedName]
-                    : Object.hasOwn(linkReferenceMap, libName)
-                      ? linkReferenceMap[libName]
-                      : undefined;
-
-                if (!provided) {
-                    throw new Error(`Missing link reference for ${libName}`);
+                const key = Object.hasOwn(linkReferenceMap, qualifiedName) ? qualifiedName : libName;
+                if (key === libName && ambiguous.has(libName)) {
+                    throw new Error(`Ambiguous library name ${libName}; supply a mapping for ${qualifiedName}`);
                 }
+                if (!Object.hasOwn(linkReferenceMap, key))
+                    throw new Error(`Missing link reference for ${qualifiedName}`);
+                const provided = linkReferenceMap[key];
 
                 const addr = normalizeLibraryAddress(provided);
 

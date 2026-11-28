@@ -21,3 +21,5 @@ Migration:
 - Node import and require share error classes, logger state and chain registries across public entries.
 - Built-in token tables, lists and entries are read-only. Register overrides on a ChainKit instance.
 - ChainKit and wrapped-native writes reject nonzero fractional base units. Extra trailing zeroes remain valid.
+
+Deployments require a source-qualified library address for each same-named library in a compiler artifact. Unique library names still accept a short mapping.
