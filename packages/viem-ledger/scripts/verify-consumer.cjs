@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -55,6 +55,9 @@ function checkInstall() {
 try {
     const check = process.argv[2];
     execFileSync('pnpm', ['pack', '--out', archive], { cwd: packageDir, env });
+    // npm embeds the tarball as base64 in a JSON document. Leave room for the manifest and README.
+    const attachmentBytes = 4 * Math.ceil(statSync(archive).size / 3);
+    assert.ok(attachmentBytes <= 10 * 1024 ** 2 - 128 * 1024, 'Packed Ledger exceeds the registry upload budget');
     const options = { cwd: packageDir, env, stdio: 'inherit' };
     if (!check || check === 'publint') execFileSync('pnpm', ['exec', 'publint', archive], options);
     if (!check || check === 'attw') execFileSync('pnpm', ['exec', 'attw', archive, '--entrypoints', '.'], options);
