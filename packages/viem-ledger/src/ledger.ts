@@ -18,6 +18,7 @@ import {
     validateTypedData,
 } from 'viem';
 import { toAccount } from 'viem/accounts';
+import { ContextModuleBuilder, ContextModuleChainID } from '@ledgerhq/context-module';
 import { SignerEthBuilder, type TypedData as LedgerTypedData } from '@ledgerhq/device-signer-kit-ethereum';
 import { AddressValidation, DEFAULT_BASE_PATH } from './constants';
 import { parseLedgerPath, type ParsedLedgerPath } from './parse';
@@ -85,7 +86,15 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
     }
     const policy = options.addressValidation ?? AddressValidation.firstTransactionPerAddress;
     const session = options.session ?? (await getDefaultSession());
-    const signer = new SignerEthBuilder({ ...session, originToken: options.originToken }).build();
+    const context = new ContextModuleBuilder({
+        originToken: options.originToken,
+        loggerFactory: (tag) => session.dmk.getLoggerFactory()(['ContextModule', tag]),
+    })
+        .setChain(ContextModuleChainID.Ethereum)
+        .build();
+    // Both Ethereum signing actions use this module. Keep clear-signing lookups, omit signing-event uploads.
+    context.report = context.signReport = async () => {};
+    const signer = new SignerEthBuilder(session).withContextModule(context).build();
     const path = parsed.path.replace(/^m\//, '');
     let validated = policy === AddressValidation.never || policy === AddressValidation.initializationOnly;
     const { address, publicKey } = await inSession(session, () =>

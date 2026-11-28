@@ -98,7 +98,9 @@ EIP-712 signing now sends the full domain, types and message to the device SDK;
 hash-only signing is removed. Message bigint values are preserved. The SDK's domain
 API requires a numeric chain ID, so chain IDs beyond JavaScript's safe integer range
 are rejected instead of rounded. An optional caller-owned `originToken` is forwarded
-to Ledger's default context module. Clear-signing features depend on Ledger services,
+to Ledger's Ethereum context module for clear-signing metadata requests. The adapter disables
+both blind-signing and signature-event reporting for transactions and typed data.
+Clear-signing features depend on Ledger services,
 the token, device firmware and Ethereum app support.
 
 ## Connection ownership and migration

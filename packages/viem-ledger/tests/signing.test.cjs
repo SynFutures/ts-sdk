@@ -35,6 +35,7 @@ function device(t) {
     let connected = true;
     const session = {
         dmk: {
+            getLoggerFactory: () => () => undefined,
             getConnectedDevice() {
                 if (!connected) throw new Error('Device disconnected');
                 return {};
@@ -348,4 +349,20 @@ test('blob transactions sign only the body and preserve the sidecars for broadca
         assert.deepEqual(signed.sidecars, tx.sidecars);
         assert.equal(await recoverAddress({ hash: keccak256(body), signature: signed }), account.address);
     }
+});
+
+test('Ethereum signing disables both event reporters while retaining the clear-signing module', async (t) => {
+    const { DefaultContextModule } = require('@ledgerhq/context-module');
+    const blind = t.mock.method(DefaultContextModule.prototype, 'report', async () => {});
+    const signed = t.mock.method(DefaultContextModule.prototype, 'signReport', async () => {});
+    const { session } = device(t);
+    const attach = t.mock.method(SignerEthBuilder.prototype, 'withContextModule');
+    await ledgerToAccount({ session, originToken: 'test-origin' });
+    const [context] = attach.mock.calls[0].arguments;
+    await context.report({});
+    await context.signReport({});
+    assert.equal(blind.mock.callCount(), 0);
+    assert.equal(signed.mock.callCount(), 0);
+    assert.equal(context.getContexts, DefaultContextModule.prototype.getContexts);
+    assert.equal(context.getTypedDataFilters, DefaultContextModule.prototype.getTypedDataFilters);
 });
