@@ -349,7 +349,9 @@ describe('submission evidence across entry points', () => {
     const bytecode = '0x60006000';
 
     test.each(['prepare', 'send'] as const)('deployment retains %s evidence', async (phase) => {
-        const context = setup(phase);
+        const suffix = '0xdeadbeef';
+        const data = concatHex([encodeDeployData({ abi: deployAbi, bytecode, args: [7n] }), suffix]);
+        const context = setup(phase, mainnet, suffix);
         const result = deployBytecode(context.publicClient, context.walletClient, {
             abi: deployAbi,
             bytecode,
@@ -364,12 +366,15 @@ describe('submission evidence across entry points', () => {
             request: {
                 from: context.account.address,
                 to: undefined,
-                data: encodeDeployData({ abi: deployAbi, bytecode, args: [7n] }),
+                data,
                 nonce: 7,
             },
         });
         expect(context.broadcasts).toHaveLength(phase === 'prepare' ? 0 : 1);
-        if (phase === 'send') await expect(result).rejects.toMatchObject({ hash: keccak256(context.broadcasts[0]) });
+        if (phase === 'send') {
+            expect(parseTransaction(context.broadcasts[0]).data).toBe(data);
+            await expect(result).rejects.toMatchObject({ hash: keccak256(context.broadcasts[0]) });
+        }
     });
 
     test.each(['prepare', 'send'] as const)('batch retains the shared %s error and progress', async (phase) => {

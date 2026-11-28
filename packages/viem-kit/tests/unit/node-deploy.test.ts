@@ -119,22 +119,37 @@ describe('Node deployment helpers', () => {
         await expect(attempt).rejects.toMatchObject({ hash: receipt.transactionHash });
     });
 
-    test('retains encoded deployment data for unknown submission', async () => {
-        const { publicClient, walletClient, send } = setup();
-        const cause = new Error('connection lost');
-        send.mockRejectedValue(cause);
-        const result = deployBytecode(publicClient, walletClient, {
-            abi,
-            bytecode,
+    test('retains the exact RPC deployment calldata including the wallet suffix on unknown submission', async () => {
+        const { publicClient } = setup();
+        const submitted: unknown[] = [];
+        const walletClient = createWalletClient({
+            chain: mainnet,
+            account: sender,
+            dataSuffix: { value: '0xdeadbeef' },
+            transport: custom(
+                {
+                    async request({ method, params }) {
+                        if (method === 'eth_chainId') return '0x1';
+                        if (method === 'eth_sendTransaction') submitted.push(params);
+                        throw new Error('connection lost');
+                    },
+                },
+                { retryCount: 0 }
+            ),
+        });
+        const result = deployArtifact(publicClient, walletClient, {
+            artifact: { abi, bytecode, contractName: 'Example' },
             constructorArgs: [42n],
             silent: true,
         });
+        const data = `${encodeDeployData({ abi, bytecode, args: [42n] })}deadbeef`;
         await expect(result).rejects.toBeInstanceOf(TransactionSubmissionError);
         await expect(result).rejects.toMatchObject({
-            cause,
-            request: { from: sender, chainId: 1, data: encodeDeployData({ abi, bytecode, args: [42n] }) },
+            phase: 'send',
+            outcome: 'unknown',
+            request: { from: sender, chainId: 1, data },
         });
-        expect(send).toHaveBeenCalledTimes(1);
+        expect(submitted).toEqual([[expect.objectContaining({ data })]]);
     });
 
     test('keeps a successful artifact deployment independent of logger failures', async () => {

@@ -2,6 +2,7 @@ import { encodeDeployData } from 'viem';
 import type { Abi, Address, Hash, Hex, PublicClient, TransactionRequest, WalletClient } from 'viem';
 import { loadArtifact, linkBytecode, type Artifact } from './artifact-helper';
 import { LoggerFactory } from '../utils/logger';
+import { appendDataSuffix } from '../utils/tx/calldata';
 import { resolveTxExecutionContext } from '../utils/tx/context';
 import { safeNotifyLifecycleHook } from '../utils/tx/hooks';
 import { assertTransactionSuccess, waitForTransactionOutcome } from '../utils/tx/outcome';
@@ -40,7 +41,7 @@ async function deploy(
     label: string
 ): Promise<Address> {
     const { account, chain } = resolveTxExecutionContext({ publicClient, walletClient }, undefined, undefined);
-    const data = encodeDeployData(request);
+    const data = appendDataSuffix(encodeDeployData(request), walletClient);
     const transaction = { ...options.transaction };
     const log = (hash: Hash, message: string) => {
         if (options.silent) return;
