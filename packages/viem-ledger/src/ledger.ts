@@ -3,11 +3,13 @@ import type {
     LocalAccount,
     SerializeTransactionFn,
     TransactionSerializable,
+    TransactionSerializableEIP4844,
     TypedData,
     TypedDataDefinition,
     TypedDataDomain,
 } from 'viem';
 import {
+    getTransactionType,
     getTypesForEIP712Domain,
     hexToBytes,
     isAddressEqual,
@@ -107,11 +109,21 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
             tx: TransactionSerializable,
             options?: { serializer?: SerializeTransactionFn<TransactionSerializable> }
         ) {
-            const unsigned = serializeTransaction(tx);
+            // EIP-4844 signs the payload body. Its sidecars belong only in the network envelope.
+            const body =
+                getTransactionType(tx) === 'eip4844'
+                    ? { ...(tx as TransactionSerializableEIP4844), sidecars: false as const }
+                    : tx;
+            const unsigned = serializeTransaction(body);
             // The device signs only the standard Ethereum encoding. viem passes the chain's serializer here; when
             // it encodes this transaction differently (e.g. an OP-stack deposit), the signature would not match
             // what the chain accepts, so refuse before any device action.
-            if (options?.serializer && (await options.serializer(tx)) !== unsigned) {
+            if (
+                options?.serializer &&
+                options.serializer !== serializeTransaction &&
+                ((await options.serializer(body)) !== unsigned ||
+                    (body !== tx && (await options.serializer(tx)) !== serializeTransaction(tx)))
+            ) {
                 throw new Error(
                     'Ledger cannot sign this transaction: the chain serializer encodes it differently from the standard Ethereum encoding the device signs.'
                 );

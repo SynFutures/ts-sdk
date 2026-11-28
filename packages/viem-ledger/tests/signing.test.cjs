@@ -325,3 +325,27 @@ test('explicit invalid or ambiguous selectors fail before accessing the device',
         await assert.rejects(ledgerToAccount(options), /full derivation path|index\/basePath/);
     }
 });
+
+test('blob transactions sign only the body and preserve the sidecars for broadcast', async (t) => {
+    const { serializeTransaction, keccak256, recoverAddress } = require('viem');
+    const { session, transaction } = device(t);
+    const account = await ledgerToAccount({ session });
+    const tx = {
+        chainId: 1,
+        nonce: 1,
+        to: signer.address,
+        maxFeePerBlobGas: 1n,
+        blobVersionedHashes: ['0x01' + '00'.repeat(31)],
+        sidecars: [
+            { blob: '0x' + '00'.repeat(131072), commitment: '0x' + '00'.repeat(48), proof: '0x' + '00'.repeat(48) },
+        ],
+    };
+    for (const request of [tx, { ...tx, type: 'eip4844' }]) {
+        const serialized = await account.signTransaction(request);
+        const signed = parseTransaction(serialized);
+        const body = serializeTransaction({ ...request, sidecars: false });
+        assert.equal(toHex(transaction.mock.calls.at(-1).arguments[1]), body);
+        assert.deepEqual(signed.sidecars, tx.sidecars);
+        assert.equal(await recoverAddress({ hash: keccak256(body), signature: signed }), account.address);
+    }
+});
