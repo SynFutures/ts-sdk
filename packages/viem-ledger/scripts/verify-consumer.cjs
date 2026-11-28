@@ -31,7 +31,7 @@ function checkInstall() {
     });
     const installed = createRequire(join(consumer, 'package.json'));
     assert.equal(typeof installed(name).ledgerToAccount, 'function');
-    execFileSync(process.execPath, [join(__dirname, 'verify-hid.cjs'), installed.resolve(name)], {
+    execFileSync(process.execPath, [join(packageDir, 'tests/fixtures/verify-hid.cjs'), installed.resolve(name)], {
         env,
         stdio: 'inherit',
     });

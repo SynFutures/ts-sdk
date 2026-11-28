@@ -140,7 +140,7 @@ test('real SDK transport construction releases listeners without device discover
 test('Linux HID enumeration selects the APDU interface in either enumeration order', () => {
     require('node:child_process').execFileSync(
         process.execPath,
-        [require.resolve('../scripts/verify-hid.cjs'), require.resolve('../dist')],
+        [require.resolve('./fixtures/verify-hid.cjs'), require.resolve('../dist')],
         { stdio: 'inherit' }
     );
 });
