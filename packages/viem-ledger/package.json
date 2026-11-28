@@ -1,6 +1,6 @@
 {
     "name": "@derivation-tech/viem-ledger",
-    "version": "0.2.1",
+    "version": "1.0.0",
     "description": "Ledger helpers for viem accounts",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",

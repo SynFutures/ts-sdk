@@ -1,6 +1,6 @@
 {
     "name": "@derivation-tech/viem-kit",
-    "version": "0.2.2",
+    "version": "1.0.0",
     "description": "Viem-based web3 kit with address book, contract parsers, and tx handling",
     "type": "commonjs",
     "sideEffects": false,
@@ -145,7 +145,7 @@
         "@swc/jest": "0.2.39"
     },
     "peerDependencies": {
-        "@derivation-tech/viem-ledger": "^0.2.1",
+        "@derivation-tech/viem-ledger": "^1.0.0",
         "viem": "^2.43.3"
     },
     "peerDependenciesMeta": {
