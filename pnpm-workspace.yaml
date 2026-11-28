@@ -7,6 +7,10 @@ packages:
 nodeLinker: hoisted
 hoistingLimits: workspaces
 
+# Node HID 1.0.1 deduplicates Linux Ledger interfaces by product ID before selecting APDU.
+patchedDependencies:
+    "@ledgerhq/device-transport-kit-node-hid@1.0.1": patches/ledger-node-hid-1.0.1.patch
+
 catalog:
     "@types/node": "22.20.4"
     "viem": "2.56.8"

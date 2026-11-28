@@ -189,6 +189,9 @@ overrides:
   uuid@11.0.3: 11.1.1
   ws@8.17.1: 8.21.0
 
+patchedDependencies:
+  '@ledgerhq/device-transport-kit-node-hid@1.0.1': 00c25bfea260b70e048b88263402fd49e7cb60de2f100fb6e559a22fcabcb2b5
+
 importers:
 
   .:
@@ -264,7 +267,7 @@ importers:
         version: 1.18.1(@ledgerhq/context-module@2.6.0(@ledgerhq/device-management-kit@1.9.1(rxjs@7.8.2)))(@ledgerhq/device-management-kit@1.9.1(rxjs@7.8.2))
       '@ledgerhq/device-transport-kit-node-hid':
         specifier: 1.0.1
-        version: 1.0.1(@ledgerhq/device-management-kit@1.9.1(rxjs@7.8.2))(rxjs@7.8.2)
+        version: 1.0.1(patch_hash=00c25bfea260b70e048b88263402fd49e7cb60de2f100fb6e559a22fcabcb2b5)(@ledgerhq/device-management-kit@1.9.1(rxjs@7.8.2))(rxjs@7.8.2)
       rxjs:
         specifier: 7.8.2
         version: 7.8.2
@@ -4025,7 +4028,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@ledgerhq/device-transport-kit-node-hid@1.0.1(@ledgerhq/device-management-kit@1.9.1(rxjs@7.8.2))(rxjs@7.8.2)':
+  '@ledgerhq/device-transport-kit-node-hid@1.0.1(patch_hash=00c25bfea260b70e048b88263402fd49e7cb60de2f100fb6e559a22fcabcb2b5)(@ledgerhq/device-management-kit@1.9.1(rxjs@7.8.2))(rxjs@7.8.2)':
     dependencies:
       '@ledgerhq/device-management-kit': 1.9.1(rxjs@7.8.2)
       node-hid: 3.4.0

@@ -31,6 +31,10 @@ function checkInstall() {
     });
     const installed = createRequire(join(consumer, 'package.json'));
     assert.equal(typeof installed(name).ledgerToAccount, 'function');
+    execFileSync(process.execPath, [join(__dirname, 'verify-hid.cjs'), installed.resolve(name)], {
+        env,
+        stdio: 'inherit',
+    });
     const adapter = createRequire(installed.resolve(name));
     // Compare the module each SDK actually loads, including ethers' nested WebSocket dependency.
     for (const [parents, dependency] of [
