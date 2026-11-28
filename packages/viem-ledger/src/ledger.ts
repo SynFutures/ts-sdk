@@ -42,6 +42,17 @@ export interface LedgerToAccountOptions {
 
 const ensure0x = (value: string): Hex => (value.startsWith('0x') ? value : `0x${value}`) as Hex;
 
+function snapshotTransaction(request: TransactionSerializable): TransactionSerializable {
+    // viem can pass wallet services alongside the serializable fields. Keep the services (including KZG)
+    // by reference and copy the payload, including nested access lists, authorizations, and blob sidecars.
+    const { account, chain, nonceManager, kzg, ...fields } = request as TransactionSerializable & {
+        account?: unknown;
+        chain?: unknown;
+        nonceManager?: unknown;
+    };
+    return Object.assign({ ...request }, structuredClone(fields));
+}
+
 export const deriveLedgerPath = (options: LedgerToAccountOptions): ParsedLedgerPath => {
     if (options.path !== undefined && !options.path.includes('/')) {
         throw new Error('Ledger path must be a full derivation path');
@@ -115,9 +126,11 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
     const account = toAccount({
         address,
         async signTransaction(
-            tx: TransactionSerializable,
+            request: TransactionSerializable,
             options?: { serializer?: SerializeTransactionFn<TransactionSerializable> }
         ) {
+            const tx = snapshotTransaction(request);
+            const serializer = options?.serializer ?? serializeTransaction;
             // EIP-4844 signs the payload body. Its sidecars belong only in the network envelope.
             const body =
                 getTransactionType(tx) === 'eip4844'
@@ -128,20 +141,19 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
             // it encodes this transaction differently (e.g. an OP-stack deposit), the signature would not match
             // what the chain accepts, so refuse before any device action.
             if (
-                options?.serializer &&
-                options.serializer !== serializeTransaction &&
-                ((await options.serializer(body)) !== unsigned ||
-                    (body !== tx && (await options.serializer(tx)) !== serializeTransaction(tx)))
+                serializer !== serializeTransaction &&
+                ((await serializer(body)) !== unsigned ||
+                    (body !== tx && (await serializer(tx)) !== serializeTransaction(tx)))
             ) {
                 throw new Error(
                     'Ledger cannot sign this transaction: the chain serializer encodes it differently from the standard Ethereum encoding the device signs.'
                 );
             }
-            return inSession(session, async () => {
+            const signature = await inSession(session, async () => {
                 await ensureValidated();
-                const signature = await runAction(signer.signTransaction(path, hexToBytes(unsigned)), timeoutMs);
-                return serializeTransaction(tx, { ...signature, v: BigInt(signature.v) });
+                return runAction(signer.signTransaction(path, hexToBytes(unsigned)), timeoutMs);
             });
+            return serializer(tx, { ...signature, v: BigInt(signature.v) });
         },
         async signMessage({ message }) {
             const bytes =
@@ -149,7 +161,7 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
                     ? new TextEncoder().encode(message)
                     : typeof message.raw === 'string'
                       ? hexToBytes(message.raw)
-                      : message.raw;
+                      : new Uint8Array(message.raw);
             return inSession(session, async () => {
                 await ensureValidated();
                 const signature = await runAction(signer.signMessage(path, bytes), timeoutMs);
@@ -169,7 +181,7 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
                 throw new Error('Ledger typed-data chainId must be a non-negative safe integer');
             }
             const payload: LedgerTypedData = {
-                domain: { ...domain, chainId },
+                domain: { ...structuredClone(domain), chainId },
                 types: Object.fromEntries(
                     Object.entries({
                         EIP712Domain: getTypesForEIP712Domain({ domain }),
@@ -180,7 +192,7 @@ export async function ledgerToAccount(options: LedgerToAccountOptions): Promise<
                     ])
                 ),
                 primaryType: String(primaryType),
-                message: message ?? {},
+                message: structuredClone(message ?? {}),
             };
             return inSession(session, async () => {
                 await ensureValidated();

@@ -12,6 +12,7 @@ const {
     verifyMessage,
     verifyTypedData,
     recoverTransactionAddress,
+    serializeTransaction,
 } = require('viem');
 const { privateKeyToAccount } = require('viem/accounts');
 const { base } = require('viem/chains');
@@ -224,6 +225,75 @@ test('a chain serializer with a different encoding fails before any device actio
     assert.equal(address.mock.callCount(), 1);
 });
 
+test('uses a compatible chain serializer for its signed network envelope', async (t) => {
+    const { session } = device(t);
+    const account = await ledgerToAccount({ session });
+    const tx = { type: 'eip1559', chainId: 1, to: signer.address, gas: 21000n, maxFeePerGas: 3n, nonce: 1 };
+    const encoding = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const serializer = async (request, signature) => {
+        const encoded = serializeTransaction(request, signature);
+        if (!signature) return encoded;
+        encoding.resolve();
+        await finish.promise;
+        return `0x77${encoded.slice(2)}`;
+    };
+    const pending = account.signTransaction(tx, { serializer });
+    await encoding.promise;
+    // The caller's asynchronous envelope encoder must release the hardware for other operations.
+    await account.signMessage({ message: 'next' });
+    finish.resolve();
+    const envelope = await pending;
+    assert.equal(envelope.slice(0, 6), '0x7702');
+    assert.equal(await recoverTransactionAddress({ serializedTransaction: `0x${envelope.slice(4)}` }), signer.address);
+});
+
+test('queued transactions sign and return the same snapshot, including nested access lists', async (t) => {
+    const { session, transaction } = device(t);
+    const account = await ledgerToAccount({ session });
+    const storageKey = `0x${'00'.repeat(32)}`;
+    const tx = {
+        type: 'eip1559',
+        chainId: 1,
+        to: signer.address,
+        gas: 21000n,
+        maxFeePerGas: 3n,
+        nonce: 1,
+        value: 1n,
+        accessList: [{ address: signer.address, storageKeys: [storageKey] }],
+    };
+    const expected = serializeTransaction(tx);
+    const pending = account.signTransaction(tx);
+    tx.value = 2n;
+    tx.accessList[0].storageKeys.pop();
+    const serializedTransaction = await pending;
+    assert.equal(toHex(transaction.mock.calls[0].arguments[1]), expected);
+    const parsed = parseTransaction(serializedTransaction);
+    assert.equal(parsed.value, 1n);
+    assert.deepEqual(parsed.accessList[0].storageKeys, [storageKey]);
+    assert.equal(await recoverTransactionAddress({ serializedTransaction }), signer.address);
+});
+
+test('queued raw and typed messages preserve the bytes and nested fields supplied at the call', async (t) => {
+    const { session, typed, sign } = device(t);
+    const account = await ledgerToAccount({ session });
+    const raw = Buffer.from([0xab]);
+    const message = structuredClone(typedData);
+    const original = structuredClone(message);
+    const pendingRaw = account.signMessage({ message: { raw } });
+    const pendingTyped = account.signTypedData(message);
+    raw[0] = 0xcd;
+    message.message.items[0].value = 5n;
+    const [rawSignature, typedSignature] = await Promise.all([pendingRaw, pendingTyped]);
+    assert.equal(toHex(sign.mock.calls[0].arguments[1]), '0xab');
+    assert.deepEqual(typed.mock.calls[0].arguments[1].message, original.message);
+    assert.equal(
+        await verifyMessage({ address: signer.address, message: { raw: '0xab' }, signature: rawSignature }),
+        true
+    );
+    assert.equal(await verifyTypedData({ address: signer.address, ...original, signature: typedSignature }), true);
+});
+
 for (const [name, stream, pattern] of [
     ['stopped', () => of({ status: Status.Stopped }), /stopped/],
     ['empty completion', () => EMPTY, /no elements/],
@@ -349,6 +419,28 @@ test('blob transactions sign only the body and preserve the sidecars for broadca
         assert.deepEqual(signed.sidecars, tx.sidecars);
         assert.equal(await recoverAddress({ hash: keccak256(body), signature: signed }), account.address);
     }
+});
+
+test('blob data is snapshotted while the KZG implementation remains usable', async (t) => {
+    const { session } = device(t);
+    const account = await ledgerToAccount({ session });
+    const blob = new Uint8Array(131072);
+    const tx = {
+        type: 'eip4844',
+        chainId: 1,
+        to: signer.address,
+        nonce: 1,
+        maxFeePerBlobGas: 1n,
+        blobs: [blob],
+        kzg: {
+            blobToKzgCommitment: () => new Uint8Array(48),
+            computeBlobKzgProof: () => new Uint8Array(48),
+        },
+    };
+    const pending = account.signTransaction(tx);
+    blob[0] = 1;
+    const signed = parseTransaction(await pending);
+    assert.equal(signed.sidecars[0].blob, `0x${'00'.repeat(131072)}`);
 });
 
 test('Ethereum signing disables both event reporters while retaining the clear-signing module', async (t) => {

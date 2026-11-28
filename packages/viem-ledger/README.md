@@ -48,9 +48,8 @@ component: index 0 is `m/44'/60'/0'/0/0`; index 5 is `m/44'/60'/5'/0/0`.
 | `{}`                                         | Default account 0; does not consult environment variables |
 
 For non-default derivations, pass a full `path` or full-path `signerId`.
-`basePath` accepts only the default Ethereum base (`m/44'/60'`). Supply one
-selection form per call: `ledgerToAccount` prioritizes an explicit `path`, whereas
-the standalone `deriveLedgerPath` utility prioritizes `signerId` if both are given.
+`basePath` accepts only the default Ethereum base (`m/44'/60'`). When both
+`path` and `signerId` are supplied, they must resolve to the same account.
 `parseLedgerPath` parses a signer ID without opening a device.
 
 ### Environment selection
@@ -87,6 +86,10 @@ confirmation. Reuse the returned account to retain its validation state; account
 objects are no longer cached globally. The default HID session is shared. Signing
 operations on the same session are serialized, including address confirmation.
 A changed address fails before signing.
+
+Transaction payloads, raw message bytes, and typed-data values are copied when a signing call is made.
+For a chain-specific serializer, the unsigned encoding must match the Ethereum payload sent to the device.
+The serializer receives the signature to produce the chain's final transaction envelope.
 
 Each SDK action has a 120-second deadline, configurable with `timeoutMs`. Pending
 status updates do not extend it. A timeout, stop, rejection or incomplete stream
