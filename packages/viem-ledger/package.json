@@ -9,24 +9,46 @@
         "README.md"
     ],
     "scripts": {
-        "build": "tsc --build tsconfig.json",
-        "clean": "rm -rf dist",
-        "prepublishOnly": "npm run build"
+        "build": "pnpm run clean && tsc -p tsconfig.json",
+        "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+        "test": "node --test tests/*.test.cjs",
+        "format": "prettier --write \"{src,tests,scripts}/**/*.{ts,cjs}\" \"*.{json,md}\"",
+        "format:check": "prettier --check \"{src,tests,scripts}/**/*.{ts,cjs}\" \"*.{json,md}\"",
+        "verify": "pnpm run lint && pnpm run format:check && pnpm run build && pnpm run verify:checks",
+        "prepack": "pnpm run build",
+        "lint": "oxlint --type-aware --deny-warnings .",
+        "verify:checks": "pnpm run verify:compatibility && pnpm run verify:consumer",
+        "publint": "node scripts/verify-consumer.cjs publint",
+        "attw": "node scripts/verify-consumer.cjs attw",
+        "verify:compatibility": "node scripts/verify-compatibility.cjs",
+        "verify:consumer": "node scripts/verify-consumer.cjs"
     },
     "dependencies": {
-        "@ledgerhq/hw-app-eth": "^6.32.0",
-        "@ledgerhq/hw-transport": "^6.31.14",
-        "@ledgerhq/hw-transport-node-hid": "^6.27.12"
+        "@ledgerhq/device-management-kit": "1.9.1",
+        "@ledgerhq/device-signer-kit-ethereum": "1.18.1",
+        "@ledgerhq/device-transport-kit-node-hid": "1.0.1",
+        "@ledgerhq/context-module": "^2.6.0",
+        "rxjs": "7.8.2"
     },
     "devDependencies": {
         "viem": "catalog:",
-        "@types/node": "^20.0.0",
-        "typescript": "^5.9.3"
+        "@types/node": "catalog:",
+        "typescript": "catalog:",
+        "prettier": "catalog:",
+        "publint": "0.3.24",
+        "@arethetypeswrong/cli": "0.18.5"
     },
     "peerDependencies": {
         "viem": "^2.43.3"
     },
     "engines": {
-        "node": ">=18"
-    }
+        "node": ">=22"
+    },
+    "type": "commonjs",
+    "bundleDependencies": [
+        "@ledgerhq/device-management-kit",
+        "@ledgerhq/device-signer-kit-ethereum",
+        "@ledgerhq/device-transport-kit-node-hid",
+        "@ledgerhq/context-module"
+    ]
 }
