@@ -40,6 +40,15 @@ export interface LedgerToAccountOptions {
 const ensure0x = (value: string): Hex => (value.startsWith('0x') ? value : `0x${value}`) as Hex;
 
 export const deriveLedgerPath = (options: LedgerToAccountOptions): ParsedLedgerPath => {
+    if (options.path !== undefined && !options.path.includes('/')) {
+        throw new Error('Ledger path must be a full derivation path');
+    }
+    if (
+        (options.index !== undefined || options.basePath !== undefined) &&
+        (options.signerId !== undefined || options.path !== undefined)
+    ) {
+        throw new Error('Specify a Ledger index/basePath or a signerId/path, not both');
+    }
     const explicitPath = options.path === undefined ? undefined : parseLedgerPath(`ledger:${options.path}`);
     if (options.signerId !== undefined) {
         const signerPath = parseLedgerPath(options.signerId);

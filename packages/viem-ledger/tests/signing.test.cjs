@@ -313,3 +313,15 @@ test('path preview and the device resolve the same Ledger account', async (t) =>
         [path, path, path]
     );
 });
+
+test('explicit invalid or ambiguous selectors fail before accessing the device', async () => {
+    for (const options of [
+        { path: '' },
+        { path: '   ' },
+        { path: '7' },
+        { signerId: 'ledger', index: 3 },
+        { path: "m/44'/60'/0'/0/0", basePath: "m/44'/60'" },
+    ]) {
+        await assert.rejects(ledgerToAccount(options), /full derivation path|index\/basePath/);
+    }
+});
