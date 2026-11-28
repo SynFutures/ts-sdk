@@ -25,10 +25,12 @@ function fixture(t) {
     const cwd = mkdtempSync(join(tmpdir(), 'changesets-release-'));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     // Copy only release inputs. Never copy the checkout's Git metadata, credentials or pending changesets.
-    for (const file of [...packageFiles, 'pnpm-workspace.yaml', '.changeset/config.json']) {
+    for (const file of [...packageFiles, '.changeset/config.json']) {
         mkdirSync(dirname(join(cwd, file)), { recursive: true });
         copyFileSync(join(workspace, file), join(cwd, file));
     }
+    // This offline fixture contains only local packages, so registry catalogs, overrides and patches do not apply.
+    writeFileSync(join(cwd, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
     symlinkSync(join(workspace, 'node_modules'), join(cwd, 'node_modules'), 'dir');
     // Preserve the real internal dependency graph and release scripts, but omit registry dependencies.
     // This exercises pnpm itself without requiring downloaded packages or registry metadata in its cache.
