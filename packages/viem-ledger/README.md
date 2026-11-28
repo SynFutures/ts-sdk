@@ -87,9 +87,10 @@ objects are no longer cached globally. The default HID session is shared. Signin
 operations on the same session are serialized, including address confirmation.
 A changed address fails before signing.
 
-Transaction payloads, raw message bytes, and typed-data values are copied when a signing call is made.
-For a chain-specific serializer, the unsigned encoding must match the Ethereum payload sent to the device.
-The serializer receives the signature to produce the chain's final transaction envelope.
+When signing is requested, the adapter copies transaction payloads, raw message bytes, and
+typed-data values before they enter the session queue. A chain serializer must produce
+the same unsigned Ethereum payload the device signs. The adapter passes the device
+signature to that serializer to produce the final transaction envelope.
 
 Each SDK action has a 120-second deadline, configurable with `timeoutMs`. Pending
 status updates do not extend it. A timeout, stop, rejection or incomplete stream

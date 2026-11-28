@@ -169,22 +169,16 @@ commit tested; package checks and downstream acceptance do not establish publica
 `release:version` command used by CI. It is part of `pnpm run verify`, so pull requests
 and the release workflow both run it before building or publishing.
 
-The tests use disposable Git workspaces with the repository's release configuration,
-commands and internal dependency relationships. Registry dependencies are omitted and
-fixture versions are fixed, making the checks independent of external network access, package
-caches and the current pending changesets. They verify:
+The release test builds a disposable Git workspace with the repository’s manifests and
+Changesets configuration. It runs offline with only the workspace packages.
 
-- Native non-interactive changeset creation, including repeated package flags and multiline summaries.
-- A Ledger major release automatically patch-bumps its peer consumer; an explicit major overrides that policy.
-- Peer ranges and changelogs update, while the private root version stays unchanged.
-- An intentionally stale lockfile is repaired, then passes an offline frozen-lockfile check.
-- An empty release fails without changing manifests, changelogs or the lockfile, and skips lockfile refresh.
+It adds a major changeset for `viem-ledger` and runs `pnpm run release:version`. The
+test checks the Ledger major bump, the viem-kit patch bump, the updated optional peer
+range and changelog, and the unchanged private root version. A frozen install must
+reject the stale lockfile before versioning and accept the refreshed lockfile afterward.
 
-A local HTTP registry fixture also verifies scope routing, token interpolation through
-both authentication-file selectors, and that a token is not sent to another registry path.
-It accepts one native `pnpm publish` of an artificial package to check the upload path.
-No real registry, credentials or checkout release files are changed. These checks do not
-validate production registry permissions, GitHub release PR creation or hardware behavior.
+The notification tests use a mock HTTPS request to check the published-package list,
+local package notifications, and releases with the webhook disabled.
 
 ## Releases
 
@@ -219,8 +213,11 @@ command has no equivalent of the removed helper's `--dry-run`.
 | `pnpm run release`         | Publish already-versioned packages                 |
 
 Versioning changes tracked files; publishing writes to the registry. Review and verify
-version changes before publishing. The core postpublish hook can notify Slack through
-`SLACK_WEBHOOK_URL` and optional `SLACK_MESSAGE_SUFFIX`.
+version changes before publishing. After a successful publish, CI can send one Slack
+notification listing the package names and versions from the Changesets `published-packages`
+output. Configure the optional `SLACK_WEBHOOK_URL` secret to enable it and the
+`SLACK_MESSAGE_SUFFIX` repository variable to append a message. Local package publication
+can use the same webhook and suffix environment variables.
 
 `pnpm run release:version` applies pending changesets and refreshes only the lockfile
 with lifecycle scripts disabled. The release workflow uses the same command so its PR
@@ -228,9 +225,9 @@ includes a matching lockfile. With no pending changesets, Changesets 3 returns e
 and the command stops before lockfile refresh. It never invokes publish.
 Use `pnpm run release:dry` to inspect the plan first.
 
-Changesets 3 gives peer-dependent packages a patch bump by default. Add an explicit major
-changeset when the consumer API is incompatible; the current core/Ledger migration already
-marks both packages as major. Private workspace packages are not versioned by default.
+Changesets 3 gives peer-dependent packages a patch bump by default. Add an explicit
+major changeset when the consumer API is incompatible. The 1.0.0 release used major
+changesets for both packages. Private workspace packages are not versioned by default.
 
 Registry selection comes from npm configuration. In the release workflow, `actions/setup-node`
 writes a temporary `.npmrc` that maps `@derivation-tech` to `NPM_REGISTRY_URL` and reads

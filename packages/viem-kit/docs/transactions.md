@@ -84,9 +84,10 @@ not an exact replay of intra-block execution state.
 The SDK never retries submission automatically. A wait failure or unknown send
 result requires reconciliation; it is not evidence that a transaction was never
 accepted. Local-account sends observe viem's native prepare/sign/raw-send actions and retain
-known nonces plus standard EVM signed hashes. For EIP-4844 network payloads and chains
-with custom serializers or transaction envelopes, the SDK does not assume a hash
-algorithm: the hash is available only after a successful RPC response. Opaque
+known nonces plus standard EVM signed hashes. Canonically encoded legacy, EIP-2930,
+EIP-1559 and EIP-7702 transactions retain their signed hash, including on OP-stack,
+Celo and zkSync. For EIP-4844 network payloads, chain-specific transaction envelopes
+and unsupported encodings, the hash comes from a successful RPC response. Opaque
 RPC-wallet failures remain unknown even when an error message sounds like a
 preflight rejection, except an explicit wallet rejection. All submission errors
 retain their original cause; for contract writes it is viem's
