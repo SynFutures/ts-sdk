@@ -205,7 +205,13 @@ await assert.rejects(
     TransactionRevertedError
 );
 assert.deepEqual(ArtifactHelper.loadABI(JSON.stringify(abi)), abi);
-await assert.rejects(getAccount(kit, 'ledger'), /not installed/);
+await assert.rejects(getAccount(kit, 'ledger'), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /@synfutures\/viem-ledger is not installed/);
+    assert.ok(error.cause instanceof Error && 'code' in error.cause);
+    assert.equal(error.cause.code, 'ERR_MODULE_NOT_FOUND');
+    return true;
+});
 
 // Exercise native local-account stages against whichever viem peer is installed.
 for (const failure of ['prepare', 'send'] as const) {

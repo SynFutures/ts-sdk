@@ -75,6 +75,7 @@ try {
         throw new Error('Node tooling was included in the browser bundle');
     }
     run(process.execPath, ['--disallow-code-generation-from-strings', output]);
+    for (const type of ['commonjs', 'module']) run(process.execPath, ['ledger-load-error.mjs', type]);
     log(
         `Packed consumer verification passed on Node ${process.versions.node} with viem ${viemPackage.version}: ESM, CJS, browser bundle, no Ledger installed`
     );

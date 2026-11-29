@@ -78,6 +78,7 @@ jobs:
             - name: Install Dependencies
               env:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
+                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: pnpm install --frozen-lockfile
             - name: Check Formatting
@@ -145,6 +146,7 @@ jobs:
             - name: Install workspace dependencies
               env:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
+                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: pnpm install --frozen-lockfile
             - run: pnpm run build:viem

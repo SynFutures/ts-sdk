@@ -9,8 +9,15 @@ let ledgerModulePromise: Promise<typeof import('@synfutures/viem-ledger')> | nul
 function loadLedgerModule(): Promise<typeof import('@synfutures/viem-ledger')> {
     ledgerModulePromise ??= import('@synfutures/viem-ledger').catch((error: unknown) => {
         ledgerModulePromise = null;
-        const code = (error as { code?: unknown } | null)?.code;
-        if (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') {
+        // The adapter can itself fail to import a driver. Only rewrite a lookup for the peer itself.
+        if (
+            error instanceof Error &&
+            'code' in error &&
+            ((error.code === 'ERR_MODULE_NOT_FOUND' &&
+                error.message.startsWith(`Cannot find package '${LEDGER_MODULE_ID}' imported from `)) ||
+                (error.code === 'MODULE_NOT_FOUND' &&
+                    error.message.split('\n', 1)[0] === `Cannot find module '${LEDGER_MODULE_ID}'`))
+        ) {
             throw new Error(
                 `Ledger signer requested but ${LEDGER_MODULE_ID} is not installed. Install it alongside @synfutures/viem-kit to enable Ledger support.`,
                 { cause: error }

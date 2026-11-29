@@ -2,6 +2,8 @@
 
 PerpV3 depends on an exact version of `@synfutures/viem-kit`. The kit's Node entry can load `@synfutures/viem-ledger` when that optional peer is installed. Consumers upgrading from the Derivation-tech packages should change the scope in their dependency declarations and imports, including subpaths such as `@synfutures/viem-kit/node`. Update direct kit imports and PerpV3 together so they resolve the same runtime classes.
 
+A patch changeset for Kit alone also schedules a PerpV3 patch release and updates its exact Kit dependency.
+
 ## Planned release
 
 | Package                   | Team registry latest on 2026-11-29 | Planned version |

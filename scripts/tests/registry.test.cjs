@@ -31,20 +31,26 @@ for (const registry of ['https://registry.example.invalid', 'https://registry.ex
         );
         assert.equal(statSync(file).mode & 0o777, 0o600);
         assert.equal(result.stdout, '');
-        const config = spawnSync('pnpm', ['config', 'get', '@synfutures:registry', '--json'], {
-            cwd: dirname(file),
-            env: {
-                PATH: process.env.PATH,
-                HOME: dirname(file),
-                pnpm_config_userconfig: file,
-                NODE_AUTH_TOKEN: 'fixture-token-never-written',
-            },
-            encoding: 'utf8',
-            timeout: 10_000,
-        });
-        assert.ifError(config.error);
-        assert.equal(config.status, 0, config.stderr);
-        assert.equal(JSON.parse(config.stdout), normalized);
+        // Use the same step-local config as the frozen install; query only public test values.
+        for (const client of ['pnpm', 'npm']) {
+            for (const scope of ['@synfutures', '@derivation-tech']) {
+                const config = spawnSync(client, ['config', 'get', scope + ':registry'], {
+                    cwd: dirname(file),
+                    env: {
+                        PATH: process.env.PATH,
+                        XDG_CONFIG_HOME: dirname(file),
+                        PNPM_CONFIG_NPMRC_AUTH_FILE: file,
+                        NPM_CONFIG_USERCONFIG: file,
+                        NODE_AUTH_TOKEN: '',
+                    },
+                    encoding: 'utf8',
+                    timeout: 10_000,
+                });
+                assert.ifError(config.error);
+                assert.equal(config.status, 0, config.stderr);
+                assert.equal(config.stdout.trim(), normalized, client + ' ' + scope + ' routing');
+            }
+        }
     });
 }
 
