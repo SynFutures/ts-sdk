@@ -7,7 +7,6 @@ coverage/
 .eslintcache
 .cache/
 *.tgz
-!/vendor/derivation-tech-viem-kit-*.tgz
 
 # Logs and diagnostics
 logs/

@@ -17,15 +17,15 @@ to install and audit each packed package in a separate empty project.
 ## Development
 
 Use Node.js 24 LTS (pinned in `.nvmrc`) and the pnpm version pinned in `package.json`.
-Published PerpV3 runtime support starts at Node.js 22. Access to the configured `@synfutures`
-registry is required for the contract artifact development dependency.
+Published PerpV3 runtime support starts at Node.js 22. Configure registry access for
+`@synfutures` (development contract artifacts) and `@derivation-tech` (viem-kit).
 
 ```sh
 nvm install
 nvm use
 pnpm install --frozen-lockfile
 pnpm run build
-pnpm -C packages/perpv3-ts run verify
+NPM_CONFIG_USERCONFIG="$HOME/.npmrc" pnpm -C packages/perpv3-ts run verify
 pnpm -C packages/perpv3-ts run test:devnet
 ```
 
@@ -34,9 +34,9 @@ consumer. Devnet tests are separate and run on a local Anvil snapshot.
 See [development and validation](packages/perpv3-ts/docs/development.md) for
 individual commands, snapshot handling and test boundaries.
 
-The viem-kit refactor is pinned to a real local tarball through a workspace
-override. Its source and checksum are recorded in [vendor/README.md](vendor/README.md).
-No sibling source checkout is required to install this branch.
+The workspace catalog pins `@derivation-tech/viem-kit` to the published `1.0.0`.
+The packed consumer uses `NPM_CONFIG_USERCONFIG` to find the scoped npm configuration.
+Adjust the path above if your configuration lives elsewhere.
 
 ## Documentation
 
@@ -63,6 +63,5 @@ lifecycle scripts disabled. `pnpm run release` publishes packages. Versioning an
 publishing are separate operations and require release authorization.
 Changesets 3 and `changesets/action@v2` share these commands.
 
-Replace the local viem-kit override with the released dependency before publishing.
-The PerpV3 `prepublishOnly` check rejects a remaining override. Release execution
-is separate from local verification.
+The PerpV3 `prepublishOnly` check requires an exact stable viem-kit version in the
+packed manifest and rejects a workspace override for that dependency.

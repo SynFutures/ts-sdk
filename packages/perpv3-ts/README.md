@@ -11,10 +11,10 @@ RPC selection, approvals and receipt-success decisions.
 pnpm add @synfutures/perpv3-ts viem
 ```
 
-This refactor branch uses an unpublished viem-kit tarball. To validate this branch,
-install the repository with `pnpm install --frozen-lockfile`; installing the last
-published PerpV3 version does not install these changes. See the
-[development guide](docs/development.md).
+This version of PerpV3 depends on the published `@derivation-tech/viem-kit@1.0.0`.
+Configure registry access for both the `@synfutures` and `@derivation-tech` scopes.
+To test this branch before its PerpV3 release, run `pnpm install --frozen-lockfile`
+at the repository root and follow the [development guide](docs/development.md).
 
 ## Simulate a trade
 

@@ -164,6 +164,9 @@ settings:
 
 catalogs:
   default:
+    '@derivation-tech/viem-kit':
+      specifier: 1.0.0
+      version: 1.0.0
     typescript:
       specifier: 7.0.2
       version: 7.0.2
@@ -174,7 +177,6 @@ catalogs:
 overrides:
   glob@>=9 <=14.0.1: ^14.0.2
   minimatch@>=7 <11.0.1: ^11.0.1
-  '@derivation-tech/viem-kit': file:./vendor/derivation-tech-viem-kit-1.0.0-rc.6.tgz
 
 importers:
 
@@ -251,8 +253,8 @@ importers:
   packages/perpv3-ts:
     dependencies:
       '@derivation-tech/viem-kit':
-        specifier: file:../../vendor/derivation-tech-viem-kit-1.0.0-rc.6.tgz
-        version: file:vendor/derivation-tech-viem-kit-1.0.0-rc.6.tgz(viem@2.58.7(typescript@7.0.2))
+        specifier: 'catalog:'
+        version: 1.0.0(viem@2.58.7(typescript@7.0.2))
       viem:
         specifier: 'catalog:'
         version: 2.58.7(typescript@7.0.2)
@@ -561,12 +563,11 @@ packages:
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
     engines: {node: '>=0.1.90'}
 
-  '@derivation-tech/viem-kit@file:vendor/derivation-tech-viem-kit-1.0.0-rc.6.tgz':
-    resolution: {integrity: sha512-Ii1EuLIdgV3XDEB6lX1q2Gq38OyMJ4U8xXkuQVyIBq3DFGJVIJbsO1AN4ZJH+PeHCH8UdBDs9+/STT0h0gyadA==, tarball: file:vendor/derivation-tech-viem-kit-1.0.0-rc.6.tgz}
-    version: 1.0.0-rc.6
+  '@derivation-tech/viem-kit@1.0.0':
+    resolution: {integrity: sha512-tncyZqVgGgrzInxm5bZNQtjq0F66zXXQgsqeit2xNMbcDX/Ti1dlBWuodM9bD3wZr/ryvKQbqvEqyRCGQvoiwA==, tarball: http://18.167.68.54:4873/@derivation-tech/viem-kit/-/viem-kit-1.0.0.tgz}
     engines: {node: '>=22'}
     peerDependencies:
-      '@derivation-tech/viem-ledger': ^0.2.1
+      '@derivation-tech/viem-ledger': ^1.0.0
       viem: ^2.43.3
     peerDependenciesMeta:
       '@derivation-tech/viem-ledger':
@@ -3184,7 +3185,7 @@ snapshots:
   '@colors/colors@1.5.0':
     optional: true
 
-  '@derivation-tech/viem-kit@file:vendor/derivation-tech-viem-kit-1.0.0-rc.6.tgz(viem@2.58.7(typescript@7.0.2))':
+  '@derivation-tech/viem-kit@1.0.0(viem@2.58.7(typescript@7.0.2))':
     dependencies:
       viem: 2.58.7(typescript@7.0.2)
 

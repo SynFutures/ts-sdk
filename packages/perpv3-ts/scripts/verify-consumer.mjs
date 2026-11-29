@@ -10,7 +10,6 @@ import process from 'node:process';
 import { log } from 'node:console';
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const workspaceDir = resolve(packageDir, '../..');
 const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
 const consumerNode = process.env.PERPV3_CONSUMER_NODE || process.execPath;
 const temporary = mkdtempSync(join(tmpdir(), 'perpv3-consumer-'));
@@ -24,14 +23,6 @@ const env = {
 function run(command, args, cwd = consumer) {
     return execFileSync(command, args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
-function sameFiles(expected, installed) {
-    for (const entry of readdirSync(expected, { withFileTypes: true })) {
-        const relative = entry.name;
-        if (entry.isDirectory()) sameFiles(join(expected, relative), join(installed, relative));
-        else
-            assert.deepEqual(readFileSync(join(installed, relative)), readFileSync(join(expected, relative)), relative);
-    }
-}
 try {
     mkdirSync(consumer);
     // pnpm resolves catalog specifiers in the packed manifest; lifecycle hooks stay disabled.
@@ -43,34 +34,19 @@ try {
     // The SDK uses exports-aware resolution (Node16/NodeNext/Bundler), not legacy node10.
     log(run('pnpm', ['exec', 'attw', archivePath, '--profile', 'node16'], packageDir).trim());
     const kit = '@derivation-tech/viem-kit';
-    const overrides = JSON.parse(run('pnpm', ['config', 'get', 'overrides', '--json'], workspaceDir));
-    const override = overrides?.[kit];
-    const kitArchive = override?.startsWith('file:') ? resolve(workspaceDir, override.slice(5)) : undefined;
     const fixture = {
         private: true,
         type: 'module',
         dependencies: { [manifest.name]: `file:${archivePath}` },
         devDependencies: { '@types/node': manifest.devDependencies['@types/node'] },
-        ...(kitArchive && { overrides: { [kit]: `file:${kitArchive}` } }),
     };
     writeFileSync(join(consumer, 'package.json'), JSON.stringify(fixture));
-    await installConsumer(
-        consumer,
-        env,
-        kitArchive ? undefined : process.env.NPM_CONFIG_USERCONFIG,
-        process.env.NODE_AUTH_TOKEN
-    );
+    await installConsumer(consumer, env, process.env.NPM_CONFIG_USERCONFIG, process.env.NODE_AUTH_TOKEN);
     const installed = join(consumer, 'node_modules', manifest.name);
     const packed = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
     assert(!Object.values(packed.dependencies).includes('catalog:'), 'Unresolved catalog dependency');
-    if (kitArchive) {
-        const expected = join(temporary, 'viem-kit');
-        mkdirSync(expected);
-        run('tar', ['-xzf', kitArchive, '-C', expected, '--strip-components=1']);
-        const kitManifest = JSON.parse(readFileSync(join(expected, 'package.json'), 'utf8'));
-        assert.equal(packed.dependencies[kit], kitManifest.version, 'Packed dependency must match vendored kit');
-        sameFiles(expected, join(consumer, 'node_modules', kit));
-    }
+    const installedKit = JSON.parse(readFileSync(join(consumer, 'node_modules', kit, 'package.json'), 'utf8'));
+    assert.equal(packed.dependencies[kit], installedKit.version, 'Packed viem-kit pin must match the registry install');
     cpSync(join(packageDir, 'typecheck/consumer.ts'), join(consumer, 'index.mts'));
     cpSync(join(packageDir, 'typecheck/consumer.ts'), join(consumer, 'index.cts'));
     writeFileSync(

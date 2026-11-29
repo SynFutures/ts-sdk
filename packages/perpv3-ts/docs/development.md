@@ -4,8 +4,9 @@ Run workspace commands from the repository root. The dependency lockfile and
 `package.json` scripts define the toolchain (Node.js 24 LTS from `.nvmrc`, pinned pnpm 12).
 Run `nvm install && nvm use` before workspace commands; CI and release read the same Node version file.
 Published SDK runtime support remains Node.js 22 or later. CI executes the packed ESM/CJS
-consumer on Node 22 to check the lowest supported major version; development and release tools use Node 24. The local viem-kit override and its
-provenance in the repository's `vendor/README.md` define this branch's dependency bytes.
+consumer on Node 22 to check the lowest supported major version. Development and release
+tools use Node 24. The workspace catalog pins `@derivation-tech/viem-kit` to the
+published `1.0.0`, and `pnpm-lock.yaml` records the package integrity hash.
 
 | Command                                                | Scope and effects                                               |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -96,11 +97,11 @@ preserve fixed regression inputs and expectations without selecting a live chain
 ## Published package checks
 
 `verify:consumer` checks the existing build through one `pnpm pack` tarball, with
-lifecycle hooks disabled. It installs that tarball into an empty npm project. While
-viem-kit is unreleased, only that dependency is overridden with the reviewed tarball.
-Without the override, npm resolves the packed dependency from its registry. For a private
-release, set `NPM_CONFIG_USERCONFIG` to a scoped npmrc. Only the install subprocess
-receives this configuration and its optional `NODE_AUTH_TOKEN`.
+lifecycle hooks disabled. It installs that tarball into an empty npm project and
+resolves viem-kit from the configured `@derivation-tech` registry. Set
+`NPM_CONFIG_USERCONFIG` to the path of the npmrc that maps the scope and grants read
+access. If the file references `NODE_AUTH_TOKEN`, supply that environment variable
+as well. Only the npm install subprocess receives the configuration and token.
 The verifier runs strict `publint` and `attw --profile node16`, then
 compiles and executes ESM/CJS consumers, checks all public entries and shared class/logger
 identity, and bundles a browser consumer using a direct esbuild dependency.
@@ -137,11 +138,10 @@ Within that check only the npm install subprocess receives credentials for a reg
 
 Changesets 3 skips private-package versioning by default and defaults peer-dependent
 bumps to patch. Describe incompatible public changes with an explicit changeset;
-do not rely on a peer dependency update to select a breaking release. Keep the
-local viem-kit override's publication guard until the dependency is released.
+do not rely on a peer dependency update to select a breaking release.
 
 Run `pnpm run test:release` to check native changeset creation, version plans,
-changelogs, lockfile refresh, empty-release failure and the local override
+changelogs, lockfile refresh, empty-release failure and the stable dependency
 publication guard, plus registry URL validation and deferred token configuration.
 The tests use disposable Git fixtures and installed tools, with registry dependencies
 omitted and pnpm in offline mode. They do not apply
@@ -151,13 +151,14 @@ The pnpm 12 workspace keeps overrides and dependency build permissions in
 `pnpm-workspace.yaml`. Platform binaries are installed through optional dependencies;
 package build hooks are explicitly disabled for Anvil, esbuild, unrs-resolver and
 Parcel's watcher. Use `pnpm_config_*` for pnpm settings. The publish step also sets
-`NPM_CONFIG_USERCONFIG` for tools that invoke npm. The local viem-kit publication
-guard reads the effective pnpm override, so moving configuration cannot bypass it.
+`NPM_CONFIG_USERCONFIG` for tools that invoke npm. PerpV3's `prepublishOnly`
+guard checks that the packed manifest declares an exact stable viem-kit version.
+It rejects an effective pnpm override for viem-kit and conflicting optional or peer versions.
 
 Installs are explicit. `verifyDepsBeforeRun: error` makes lint, tests and builds fail
 when `node_modules` does not match the lockfile, instead of starting an installation
 after CI has removed registry credentials. Run `pnpm install` again after changing
-dependencies or the local viem-kit override.
+dependencies or catalog versions.
 
 ## Dependency updates
 
@@ -166,8 +167,8 @@ Review major upgrades against these current compatibility constraints:
 - Jest uses SWC for transformation. The separate TypeScript checks validate source, tests, tools and consumers.
 - Development stays on Node 24 LTS. Published SDK compatibility and `@types/node`
   stay on Node 22; a newer development runtime must not silently expand the SDK's APIs.
-- viem-kit remains a reviewed local tarball. Update it through the provenance and
-  packed-consumer checks, not an automatic registry upgrade.
+- To upgrade viem-kit, pin the new stable version in the workspace catalog, refresh
+  the lockfile, and run the packed-consumer checks on Node 22 and 24.
 
 Use small commits for configuration migration, dependency updates and mechanical
 formatting. Validate the affected tools, then the package's full verification gate;
