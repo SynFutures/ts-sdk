@@ -12,7 +12,15 @@ export default defineConfig({
     dts: { sourcemap: false },
     clean: true,
     sourcemap: true,
-    outputOptions: { sourcemapExcludeSources: true },
+    outputOptions(options, format, { cjsDts }) {
+        options.sourcemapExcludeSources = true;
+        if (format === 'cjs' && !cjsDts) {
+            // Node 22's fallback CommonJS lexer misses getter re-exports when code generation is disabled.
+            // List the names statically while retaining the generated getters and shared module instances.
+            options.footer = (chunk) =>
+                chunk.isEntry ? `0 && (module.exports = { ${chunk.exports.join(', ')} });` : '';
+        }
+    },
     outExtensions({ format }) {
         return { js: format === 'es' ? '.mjs' : '.cjs' };
     },

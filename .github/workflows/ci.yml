@@ -9,6 +9,24 @@ on:
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+    registry-access:
+        name: Check registry publishing access
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'SynFutures/ts-sdk'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v7.0.1
+            - uses: actions/setup-node@v7.0.0
+              with:
+                  node-version-file: .nvmrc
+                  package-manager-cache: false
+            - name: Verify package permissions
+              env:
+                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+              run: node scripts/publish-sdk.cjs --check-access
+
     test:
         name: Lint & Test
         runs-on: ubuntu-latest
@@ -40,12 +58,6 @@ jobs:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: pnpm install --frozen-lockfile
-            - name: Check registry publishing access
-              if: github.event_name == 'workflow_dispatch' && github.repository == 'SynFutures/ts-sdk'
-              env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-              run: node scripts/publish-sdk.cjs --check-access
             - name: Check Formatting
               run: pnpm run format:check
             - name: Lint Workspace
@@ -89,6 +101,10 @@ jobs:
             matrix:
                 node: [22, 24]
                 peer: [locked, minimum]
+                include:
+                    # Earlier Node 22 releases use a different named-export lexer for CommonJS.
+                    - node: '22.12.0'
+                      peer: minimum
         steps:
             - uses: actions/checkout@v7.0.1
             - uses: pnpm/action-setup@v6.1.0
