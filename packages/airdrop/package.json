@@ -1,6 +1,6 @@
 {
     "name": "@synfutures/airdrop",
-    "version": "0.0.86",
+    "version": "1.0.0",
     "author": "SynFutures",
     "license": "MIT",
     "description": "Viem client for SynFutures Merkle airdrops",
