@@ -1,6 +1,6 @@
 {
     "name": "@synfutures/oyster-governance-data-source",
-    "version": "0.0.84",
+    "version": "1.0.0",
     "author": "SynFutures",
     "license": "MIT",
     "description": "SynFutures governance subgraph client",

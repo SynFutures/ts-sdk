@@ -1,6 +1,6 @@
 {
     "name": "@synfutures/governance-sdk",
-    "version": "0.0.6",
+    "version": "1.0.0",
     "license": "MIT",
     "description": "Viem clients for SynFutures governance and TGE",
     "main": "./dist/index.cjs",
