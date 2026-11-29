@@ -3,27 +3,39 @@ const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
-const viemPackages = ['@derivation-tech/viem-kit', '@derivation-tech/viem-ledger'];
+// SHA-512 of each immutable 1.0.0 tarball released by derivation-tech/ts-sdk.
+const releasedIntegrity = {
+    '@derivation-tech/viem-kit':
+        'sha512-tncyZqVgGgrzInxm5bZNQtjq0F66zXXQgsqeit2xNMbcDX/Ti1dlBWuodM9bD3wZr/ryvKQbqvEqyRCGQvoiwA==',
+    '@derivation-tech/viem-ledger':
+        'sha512-mMN8jJvHcliEeIGGHzOK1lEMRjj3JOdveqfNy+APZJciTxBpVJrx3xuJKekHm34nGcO5YGW5yf6VEegLlIUWZg==',
+};
+const viemPackages = Object.keys(releasedIntegrity);
 
 async function checkAccess(env) {
-    if (!env.NPM_REGISTRY_URL || !env.NODE_AUTH_TOKEN) throw Error('Destination registry credentials are required');
-    const registry = new URL(env.NPM_REGISTRY_URL);
+    const registry = URL.parse(env.NPM_REGISTRY_URL);
     if (
-        (registry.protocol !== 'https:' &&
-            !(registry.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(registry.hostname))) ||
+        !registry ||
+        registry.protocol !== 'https:' ||
         registry.username ||
         registry.password ||
         registry.search ||
         registry.hash
     )
-        throw Error('Expected an HTTPS registry URL or an isolated loopback registry');
+        throw Error('Expected a trusted HTTPS registry URL without embedded credentials, query or fragment');
+    if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw Error('Registry check requires TLS certificate verification');
     registry.pathname = registry.pathname.replace(/\/?$/, '/');
 
-    async function metadata(path, label) {
+    async function metadata(path, label, token) {
+        const headers = { accept: 'application/json' };
+        if (token) headers.authorization = 'Bearer ' + token;
         let response;
         try {
+            // All paths are fixed by this script. Registry-supplied URLs are never requested.
             response = await fetch(new URL(path, registry), {
-                headers: { authorization: 'Bearer ' + env.NODE_AUTH_TOKEN, accept: 'application/json' },
+                method: 'GET',
+                headers,
+                credentials: 'omit',
                 redirect: 'error',
                 signal: AbortSignal.timeout(15_000),
             });
@@ -38,20 +50,50 @@ async function checkAccess(env) {
         }
     }
 
-    const { username } = await metadata('-/whoami', 'publisher identity');
-    if (typeof username !== 'string' || !username) throw Error('Registry returned no authenticated identity');
     for (const name of viemPackages) {
-        const key = name.replace('/', '%2f');
-        const pkg = await metadata(key, name);
-        const baseline = pkg.versions?.['1.0.0'];
-        if (pkg.name !== name || baseline?.name !== name || baseline.version !== '1.0.0' || !baseline.dist?.integrity)
-            throw Error('Released 1.0.0 metadata is missing for ' + name);
-        console.log('Verified released baseline ' + name + '@1.0.0');
-        const collaborators = await metadata('-/package/' + key + '/collaborators', name + ' collaborator permissions');
-        if (!['write', 'read-write'].includes(collaborators[username]))
-            throw Error('The registry did not confirm package write access for ' + name);
-        console.log('Registry reports package write access for the authenticated identity on ' + name);
+        const pkg = await metadata(name.replace('/', '%2f'), name);
+        const baseline = pkg?.versions?.['1.0.0'];
+        if (
+            pkg?.name !== name ||
+            baseline?.name !== name ||
+            baseline.version !== '1.0.0' ||
+            baseline.dist?.integrity !== releasedIntegrity[name]
+        ) {
+            throw Error('Released 1.0.0 identity or integrity did not match for ' + name);
+        }
+        console.log('Anonymous registry metadata matches the original ' + name + '@1.0.0 tarball integrity');
     }
+
+    const token = env.NODE_AUTH_TOKEN;
+    if (!token) throw Error('Destination registry credential is required');
+    const failures = [];
+    let username;
+    try {
+        const identity = await metadata('-/whoami', 'publisher identity', token);
+        if (typeof identity?.username !== 'string' || !identity.username.trim())
+            throw Error('Registry returned no authenticated identity');
+        username = identity.username;
+        console.log('Registry authenticated the destination credential');
+    } catch (error) {
+        failures.push(error.message);
+    }
+    for (const name of viemPackages) {
+        try {
+            const acl = await metadata(
+                '-/package/' + name.replace('/', '%2f') + '/collaborators',
+                name + ' collaborator permissions',
+                token
+            );
+            if (!username) throw Error('Cannot verify ' + name + ' permission without a confirmed identity');
+            if (!acl || !Object.hasOwn(acl, username) || !['write', 'read-write'].includes(acl[username])) {
+                throw Error('The registry did not confirm package write access for ' + name);
+            }
+            console.log('Registry reports package write access for the authenticated identity on ' + name);
+        } catch (error) {
+            failures.push(error.message);
+        }
+    }
+    if (failures.length) throw Error(failures.join('\n'));
 }
 
 function changeset(args) {

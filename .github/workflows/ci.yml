@@ -5,29 +5,51 @@ on:
         branches:
             - main
     workflow_dispatch:
+        inputs:
+            mode:
+                description: Checks to run
+                type: choice
+                required: true
+                default: tests
+                options:
+                    - tests
+                    - registry-access
 
-concurrency: ${{ github.workflow }}-${{ github.ref }}
+concurrency: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'tests' }}
 
 jobs:
     registry-access:
         name: Check registry publishing access
-        if: github.event_name == 'workflow_dispatch' && github.repository == 'SynFutures/ts-sdk'
+        if: >-
+            github.event_name == 'workflow_dispatch' && inputs.mode == 'registry-access' &&
+            github.repository == 'SynFutures/ts-sdk' && github.run_attempt == '1' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integrate/derivation-viem-packages')
         runs-on: ubuntu-latest
         permissions:
             contents: read
         steps:
+            - name: Verify dispatching maintainer
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" |
+                    jq -e '.permission == "admin" or .role_name == "maintain"' > /dev/null
             - uses: actions/checkout@v7.0.1
+              with:
+                  ref: ${{ github.sha }}
+                  persist-credentials: false
             - uses: actions/setup-node@v7.0.0
               with:
                   node-version-file: .nvmrc
                   package-manager-cache: false
             - name: Verify package permissions
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.VIEM_REGISTRY_CHECK_URL }}
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: node scripts/publish-sdk.cjs --check-access
 
     test:
+        if: github.event_name == 'pull_request' || inputs.mode != 'registry-access'
         name: Lint & Test
         runs-on: ubuntu-latest
         steps:
@@ -95,6 +117,7 @@ jobs:
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
 
     viem-compatibility:
+        if: github.event_name == 'pull_request' || inputs.mode != 'registry-access'
         name: Viem consumers (Node ${{ matrix.node }}, ${{ matrix.peer }} peer)
         runs-on: ubuntu-latest
         strategy:
