@@ -142,15 +142,12 @@ test('prepublishOnly rejects the local viem-kit override and allows removal of t
     const { cwd, run } = fixture(t);
     const configFile = join(cwd, 'pnpm-workspace.yaml');
     const config = readFileSync(configFile, 'utf8');
-    writeFileSync(
-        configFile,
-        config + "\noverrides:\n    '@derivation-tech/viem-kit': file:./vendor/local-fixture.tgz\n"
-    );
+    writeFileSync(configFile, config + "\noverrides:\n    '@synfutures/viem-kit': file:./vendor/local-fixture.tgz\n");
     const check = ['-C', 'packages/perpv3-ts', 'run', 'prepublishOnly'];
     assert.match(run('pnpm', check, 1), /Replace the local viem-kit override/);
     const file = join(cwd, packageFiles[1]);
-    writeJson(file, { ...readJson(file), dependencies: { '@derivation-tech/viem-kit': 'catalog:' } });
-    const catalog = (version) => config + `\ncatalog:\n    '@derivation-tech/viem-kit': '${version}'\n`;
+    writeJson(file, { ...readJson(file), dependencies: { '@synfutures/viem-kit': 'catalog:' } });
+    const catalog = (version) => config + `\ncatalog:\n    '@synfutures/viem-kit': '${version}'\n`;
     writeFileSync(configFile, catalog('1.0.0-rc.4'));
     assert.match(run('pnpm', check, 1), /exact stable version; got 1.0.0-rc.4/);
     writeFileSync(configFile, catalog('1.0.0'));
@@ -163,17 +160,17 @@ test('prepublishOnly rejects a direct local viem-kit dependency', (t) => {
     const manifest = readJson(manifestFile);
     const check = ['-C', 'packages/perpv3-ts', 'run', 'prepublishOnly'];
     for (const spec of ['link:../../viem-kit', 'file:./vendor/local-fixture.tgz']) {
-        writeJson(manifestFile, { ...manifest, dependencies: { '@derivation-tech/viem-kit': spec } });
+        writeJson(manifestFile, { ...manifest, dependencies: { '@synfutures/viem-kit': spec } });
         assert.match(run('pnpm', check, 1), /exact stable version/);
     }
     for (const field of ['optionalDependencies', 'peerDependencies']) {
         writeJson(manifestFile, {
             ...manifest,
-            dependencies: { '@derivation-tech/viem-kit': '1.0.0' },
-            [field]: { '@derivation-tech/viem-kit': '1.0.0-rc.4' },
+            dependencies: { '@synfutures/viem-kit': '1.0.0' },
+            [field]: { '@synfutures/viem-kit': '1.0.0-rc.4' },
         });
         assert.match(run('pnpm', check, 1), /conflicts with its dependency version/);
     }
-    writeJson(manifestFile, { ...manifest, dependencies: { '@derivation-tech/viem-kit': '1.0.0' } });
+    writeJson(manifestFile, { ...manifest, dependencies: { '@synfutures/viem-kit': '1.0.0' } });
     run('pnpm', check);
 });

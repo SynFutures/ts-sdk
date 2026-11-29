@@ -11,7 +11,14 @@
         "builtin": true,
         "node": true
     },
-    "ignorePatterns": ["**/dist/**", "**/coverage/**", "**/devnet/.runtime/**", ".worktrees/**", "**/*.d.{ts,cts,mts}"],
+    "ignorePatterns": [
+        "**/dist/**",
+        "**/.publish/**",
+        "**/coverage/**",
+        "**/devnet/.runtime/**",
+        ".worktrees/**",
+        "**/*.d.{ts,cts,mts}"
+    ],
     "rules": {
         "for-direction": "error",
         "no-async-promise-executor": "error",
@@ -124,7 +131,12 @@
             "plugins": ["typescript"]
         },
         {
-            "files": ["packages/perpv3-ts/src/**/*.ts", "packages/perpv3-ts/examples/**/*.ts"],
+            "files": [
+                "packages/perpv3-ts/src/**/*.ts",
+                "packages/perpv3-ts/examples/**/*.ts",
+                "packages/viem-kit/src/**/*.ts",
+                "packages/viem-ledger/src/**/*.ts"
+            ],
             "rules": {
                 "typescript/no-floating-promises": "error",
                 "typescript/no-misused-promises": "error"
@@ -139,7 +151,12 @@
             }
         },
         {
-            "files": ["packages/perpv3-ts/src/tests/**/*.ts", "packages/perpv3-ts/typecheck/**/*.ts"],
+            "files": [
+                "packages/perpv3-ts/src/tests/**/*.ts",
+                "packages/perpv3-ts/typecheck/**/*.ts",
+                "packages/viem-kit/tests/typecheck/**/*.ts",
+                "packages/viem-kit/tests/consumer-node-next/*.{cts,mts}"
+            ],
             "rules": {
                 "no-unused-vars": "off"
             },

@@ -1,0 +1,12 @@
+{
+    "extends": "../tsconfig.viem.json",
+    "compilerOptions": {
+        "rootDir": "./src",
+        "outDir": "./dist",
+        "declarationDir": "./dist",
+        "module": "NodeNext",
+        "moduleResolution": "NodeNext"
+    },
+    "include": ["./src/**/*.ts"],
+    "exclude": ["node_modules", "dist"]
+}

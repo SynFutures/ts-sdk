@@ -22,7 +22,7 @@ export default defineConfig({
     sourcemap: true,
     outputOptions: { sourcemapExcludeSources: true },
     // Keep runtime dependencies external; both formats share chunks across their entries.
-    deps: { neverBundle: [/^node:/, /^viem(?:\/|$)/, /^@derivation-tech\//, /^@synfutures\//, 'ws'] },
+    deps: { neverBundle: [/^node:/, /^viem(?:\/|$)/, /^@synfutures\//, 'ws'] },
     outDir: 'dist',
     outExtensions({ format }) {
         return { js: format === 'es' ? '.mjs' : '.cjs', dts: format === 'es' ? '.d.ts' : '.d.cts' };

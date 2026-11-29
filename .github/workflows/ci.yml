@@ -5,11 +5,51 @@ on:
         branches:
             - main
     workflow_dispatch:
+        inputs:
+            mode:
+                description: Checks to run
+                type: choice
+                required: true
+                default: tests
+                options:
+                    - tests
+                    - registry-access
 
-concurrency: ${{ github.workflow }}-${{ github.ref }}
+concurrency: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'tests' }}
 
 jobs:
+    registry-access:
+        name: Check registry publishing access
+        if: >-
+            github.event_name == 'workflow_dispatch' && inputs.mode == 'registry-access' &&
+            github.repository == 'SynFutures/ts-sdk' && github.run_attempt == '1' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integrate/derivation-viem-packages')
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - name: Verify dispatching maintainer
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" |
+                    jq -e '.permission == "admin" or .role_name == "maintain"' > /dev/null
+            - uses: actions/checkout@v7.0.1
+              with:
+                  ref: ${{ github.sha }}
+                  persist-credentials: false
+            - uses: actions/setup-node@v7.0.0
+              with:
+                  node-version-file: .nvmrc
+                  package-manager-cache: false
+            - name: Verify package permissions
+              env:
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
+                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+              run: node scripts/publish-sdk.cjs --check-access
+
     test:
+        if: github.event_name == 'pull_request' || inputs.mode != 'registry-access'
         name: Lint & Test
         runs-on: ubuntu-latest
         steps:
@@ -33,11 +73,12 @@ jobs:
                   cache: pnpm
             - name: Configure private registry
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
               run: node scripts/configure-registry.cjs
             - name: Install Dependencies
               env:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
+                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: pnpm install --frozen-lockfile
             - name: Check Formatting
@@ -50,18 +91,96 @@ jobs:
               run: pnpm run verify:governance
             - name: Test and Audit Packed Governance Consumers
               run: pnpm run test:governance-consumers
+            - name: Verify viem packages and packed consumers
+              run: pnpm run verify:viem
+            - name: Audit production dependencies
+              run: pnpm audit --prod
+            - name: Install Anvil for viem-kit integration tests
+              uses: foundry-rs/foundry-toolchain@v1
+              with:
+                  version: v1.8.5
+            - name: Run viem-kit Anvil tests
+              run: pnpm -C packages/viem-kit run test:anvil
             - name: Verify PerpV3 Package
               run: pnpm -C packages/perpv3-ts run verify:build
             - name: Verify Packed Consumer
-              env:
-                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
             - name: Devnet Tests
               run: pnpm -C packages/perpv3-ts run test:devnet
             - name: Verify Node 22 Packed Consumer
               env:
-                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
                   PERPV3_CONSUMER_NODE: ${{ steps.consumer-runtime.outputs.node }}
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
+
+    viem-compatibility:
+        if: github.event_name == 'pull_request' || inputs.mode != 'registry-access'
+        name: Viem consumers (Node ${{ matrix.node }}, ${{ matrix.peer }} peer)
+        runs-on: ubuntu-latest
+        strategy:
+            matrix:
+                node: [22, 24]
+                peer: [locked, minimum]
+                include:
+                    # Earlier Node 22 releases use a different named-export lexer for CommonJS.
+                    - node: '22.12.0'
+                      peer: minimum
+        steps:
+            - uses: actions/checkout@v7.0.1
+            - uses: pnpm/action-setup@v6.1.0
+              with:
+                  run_install: false
+            - uses: actions/setup-node@v7.0.0
+              with:
+                  node-version: ${{ matrix.node }}
+            - name: Save consumer runtime path
+              id: consumer
+              run: echo "node=$(command -v node)" >> "$GITHUB_OUTPUT"
+            - uses: actions/setup-node@v7.0.0
+              with:
+                  node-version-file: .nvmrc
+                  cache: pnpm
+            - name: Configure private registry
+              env:
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
+              run: node scripts/configure-registry.cjs
+            - name: Install workspace dependencies
+              env:
+                  PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
+                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
+                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+              run: pnpm install --frozen-lockfile
+            - run: pnpm run build:viem
+            - name: Install release tarballs with the selected peer
+              env:
+                  PEER: ${{ matrix.peer }}
+                  CONSUMER_NODE: ${{ steps.consumer.outputs.node }}
+                  pnpm_config_ignore_scripts: 'true'
+              run: |
+                  for package in viem-kit viem-ledger; do
+                    app="$RUNNER_TEMP/$package"
+                    mkdir -p "$app"
+                    if [[ "$PEER" == minimum ]]; then
+                      range=$(jq -r '.peerDependencies.viem' "packages/$package/package.json")
+                      [[ "$range" =~ ^\^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Unexpected viem peer range: $range"; exit 1; }
+                      version=${range#^}
+                    else
+                      version=$(cd "packages/$package" && node -p "require('viem/package.json').version")
+                    fi
+                    pnpm -C "packages/$package" pack --out "$app/sdk.tgz"
+                    npm install --prefix "$app" --ignore-scripts --no-audit --no-fund "$app/sdk.tgz" "viem@$version"
+                    (cd "$app" && "$CONSUMER_NODE" -e '
+                      const { createRequire } = require("node:module");
+                      const name = "@synfutures/" + process.argv[1];
+                      require(name);
+                      const fromPackage = createRequire(require.resolve(name));
+                      require("node:assert/strict").equal(fromPackage("viem/package.json").version, process.argv[2]);
+                    ' "$package" "$version")
+                  done
+            - name: Run packed consumers on the selected Node version
+              env:
+                  CONSUMER_NODE: ${{ steps.consumer.outputs.node }}
+              run: |
+                  "$CONSUMER_NODE" packages/viem-kit/scripts/verify-consumer.mjs "$RUNNER_TEMP/viem-kit/node_modules/viem"
+                  ledger="$RUNNER_TEMP/viem-ledger/node_modules/@synfutures/viem-ledger"
+                  cp -R packages/viem-ledger/tests "$ledger/tests"
+                  "$CONSUMER_NODE" --test "$ledger"/tests/*.test.cjs

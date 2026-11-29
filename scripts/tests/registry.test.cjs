@@ -31,20 +31,26 @@ for (const registry of ['https://registry.example.invalid', 'https://registry.ex
         );
         assert.equal(statSync(file).mode & 0o777, 0o600);
         assert.equal(result.stdout, '');
-        const config = spawnSync('pnpm', ['config', 'get', '@synfutures:registry', '--json'], {
-            cwd: dirname(file),
-            env: {
-                PATH: process.env.PATH,
-                HOME: dirname(file),
-                pnpm_config_userconfig: file,
-                NODE_AUTH_TOKEN: 'fixture-token-never-written',
-            },
-            encoding: 'utf8',
-            timeout: 10_000,
-        });
-        assert.ifError(config.error);
-        assert.equal(config.status, 0, config.stderr);
-        assert.equal(JSON.parse(config.stdout), normalized);
+        // Use the same step-local config as the frozen install; query only public test values.
+        for (const client of ['pnpm', 'npm']) {
+            for (const scope of ['@synfutures', '@derivation-tech']) {
+                const config = spawnSync(client, ['config', 'get', scope + ':registry'], {
+                    cwd: dirname(file),
+                    env: {
+                        PATH: process.env.PATH,
+                        XDG_CONFIG_HOME: dirname(file),
+                        PNPM_CONFIG_NPMRC_AUTH_FILE: file,
+                        NPM_CONFIG_USERCONFIG: file,
+                        NODE_AUTH_TOKEN: '',
+                    },
+                    encoding: 'utf8',
+                    timeout: 10_000,
+                });
+                assert.ifError(config.error);
+                assert.equal(config.status, 0, config.stderr);
+                assert.equal(config.stdout.trim(), normalized, client + ' ' + scope + ' routing');
+            }
+        }
     });
 }
 
@@ -52,6 +58,8 @@ for (const registry of [
     '',
     'invalid',
     'file:///tmp/registry',
+    'http://registry.example.invalid',
+    'https://registry.npmjs.org',
     'https://user:password@example.invalid',
     'https://example.invalid/?token=value',
     'https://example.invalid/#fragment',
@@ -59,46 +67,37 @@ for (const registry of [
     test(`registry config rejects invalid or credential-bearing input: ${registry}`, (t) => {
         const { result, file } = configure(t, registry);
         assert.notEqual(result.status, 0);
-        assert.match(result.stderr, /must be a valid registry URL|Expected a registry URL/);
+        assert.match(result.stderr, /Expected a trusted HTTPS registry URL|A private registry is required/);
         assert.equal(existsSync(file), false);
     });
 }
 
-test('a clean consumer installs the released kit through the authenticated scoped registry', async (t) => {
-    const { createServer } = require('node:http');
+test('a clean consumer resolves PerpV3’s exact kit dependency from the candidate tarballs', async (t) => {
     const { writeFileSync, mkdirSync } = require('node:fs');
     const { installConsumer } = await import('../../packages/perpv3-ts/scripts/install-consumer.mjs');
-    const token = 'fixture-token-never-written';
-    const name = '@derivation-tech/viem-kit';
-    const version = '1.0.0';
-    let archive;
-    const requests = [];
-    const server = createServer((req, res) => {
-        requests.push(req.url);
-        if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end();
-        if (req.url === '/kit.tgz') return res.end(archive);
-        res.setHeader('Content-Type', 'application/json');
-        res.end(
-            JSON.stringify({
-                name,
-                'dist-tags': { latest: version },
-                versions: {
-                    [version]: { name, version, dist: { tarball: `${registry}/kit.tgz` } },
-                },
-            })
-        );
+    const dir = mkdtempSync(join(tmpdir(), 'perpv3-local-consumer-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const kit = '@synfutures/viem-kit';
+    const perp = '@synfutures/perpv3-ts';
+    const dependencies = {};
+    for (const pkg of [
+        { name: kit, version: '1.0.0' },
+        { name: perp, version: '1.0.1', dependencies: { [kit]: '1.0.0' } },
+    ]) {
+        const dest = join(dir, pkg.name.split('/')[1]);
+        mkdirSync(join(dest, 'package'), { recursive: true });
+        writeFileSync(join(dest, 'package/package.json'), JSON.stringify(pkg));
+        const archive = join(dest, 'candidate.tgz');
+        const packed = spawnSync('tar', ['-czf', archive, 'package'], { cwd: dest });
+        assert.equal(packed.status, 0);
+        dependencies[pkg.name] = 'file:' + archive;
+    }
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ private: true, dependencies }));
+    await installConsumer(dir, {
+        PATH: process.env.PATH,
+        npm_config_offline: 'true',
+        npm_config_cache: join(dir, 'cache'),
     });
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => server.close());
-    const registry = `http://127.0.0.1:${server.address().port}`;
-    const { file } = configure(t, registry);
-    const dir = dirname(file);
-    const pkg = join(dir, 'package');
-    mkdirSync(pkg);
-    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name, version }));
-    archive = spawnSync('tar', ['-czf', '-', 'package'], { cwd: dir }).stdout;
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ private: true, dependencies: { [name]: version } }));
-    await installConsumer(dir, { PATH: process.env.PATH, npm_config_cache: join(dir, 'cache') }, file, token);
-    assert.ok(requests.includes('/kit.tgz'));
-    assert.equal(JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'))).version, version);
+    for (const name of [kit, perp])
+        assert.equal(JSON.parse(readFileSync(join(dir, 'node_modules', name, 'package.json'))).name, name);
 });

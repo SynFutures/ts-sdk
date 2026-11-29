@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
-import { assertTransactionSuccess } from '@derivation-tech/viem-kit';
+import { assertTransactionSuccess } from '@synfutures/viem-kit';
 import { publishSnapshot } from './snapshot.js';
-import { deployArtifact } from '@derivation-tech/viem-kit/node';
+import { deployArtifact } from '@synfutures/viem-kit/node';
 import type { Abi, Address, Hex } from 'viem';
 import {
     concatHex,

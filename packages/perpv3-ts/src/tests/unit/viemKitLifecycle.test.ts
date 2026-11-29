@@ -1,9 +1,9 @@
-import type { TxLifecycleHooks } from '@derivation-tech/viem-kit';
+import type { TxLifecycleHooks } from '@synfutures/viem-kit';
 import { describe, expect, it, jest } from '@jest/globals';
 import type { Address, Hash, TransactionReceipt } from 'viem';
 import { createPublicClient, createWalletClient, custom, encodeErrorResult } from 'viem';
 import { mainnet } from 'viem/chains';
-import { sendContractTransaction, type TxContext } from '@derivation-tech/viem-kit';
+import { sendContractTransaction, type TxContext } from '@synfutures/viem-kit';
 import { CURRENT_INSTRUMENT_ABI } from '../../abis';
 import { createInstrumentParser } from '../../parsers';
 

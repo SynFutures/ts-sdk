@@ -5,7 +5,7 @@ import {
     type ErrorParserMap,
     type EventParserMap,
     type TransactionParserMap,
-} from '@derivation-tech/viem-kit';
+} from '@synfutures/viem-kit';
 import {
     formatAddress,
     formatExpiry,

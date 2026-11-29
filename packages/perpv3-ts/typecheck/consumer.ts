@@ -1,5 +1,5 @@
 import { encodeFunctionData, zeroAddress } from 'viem';
-import type { TypedWriteRequest } from '@derivation-tech/viem-kit';
+import type { TypedWriteRequest } from '@synfutures/viem-kit';
 import { encodeDepositParam } from '@synfutures/perpv3-ts/utils';
 import { PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
 import {
@@ -7,11 +7,11 @@ import {
     UserSetting as TypesUserSetting,
     ValidationError as TypesValidationError,
 } from '@synfutures/perpv3-ts/types';
-import { LoggerFactory, TransactionRevertedError } from '@derivation-tech/viem-kit';
+import { LoggerFactory, TransactionRevertedError } from '@synfutures/viem-kit';
 import {
     LoggerFactory as UtilsLoggerFactory,
     TransactionRevertedError as UtilsTransactionRevertedError,
-} from '@derivation-tech/viem-kit/utils';
+} from '@synfutures/viem-kit/utils';
 import { CURRENT_GATE_ABI, getABI } from '@synfutures/perpv3-ts/abis';
 import { createGateParser } from '@synfutures/perpv3-ts/parsers';
 import { contractCallEncoder } from '@synfutures/perpv3-ts/frontend';

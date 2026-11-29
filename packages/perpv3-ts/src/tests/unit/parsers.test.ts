@@ -10,7 +10,7 @@ import {
 } from '../../parsers';
 import { createInstrumentEventParsers, createInstrumentTransactionParsers } from '../../parsers/instrument';
 import { createFrontendInstrumentEventParsers, createFrontendInstrumentParser } from '../../frontend/parsers';
-import type { ContractParser, DecodedContractError } from '@derivation-tech/viem-kit';
+import type { ContractParser, DecodedContractError } from '@synfutures/viem-kit';
 import { CURRENT_INSTRUMENT_ABI } from '../../abis';
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';

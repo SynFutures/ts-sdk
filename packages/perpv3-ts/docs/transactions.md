@@ -4,7 +4,7 @@ Create a `ChainKit` per RPC/workflow when clients or token metadata differ.
 Inject the same public client used for reads and simulations. A process-wide
 registry is suitable only when a shared default configuration is intended.
 Wallets and signer policy belong to the caller; Node-only account helpers are
-imported from `@derivation-tech/viem-kit/node`.
+imported from `@synfutures/viem-kit/node`.
 
 ## Execute a typed request
 
@@ -16,7 +16,7 @@ caller.
 
 ```typescript
 import type { Address, Hex } from 'viem';
-import { assertTransactionSuccess, sendContractTransaction, type TxContext } from '@derivation-tech/viem-kit';
+import { assertTransactionSuccess, sendContractTransaction, type TxContext } from '@synfutures/viem-kit';
 import { CURRENT_GATE_ABI } from '@synfutures/perpv3-ts/abis';
 import { createGateParser } from '@synfutures/perpv3-ts/parsers';
 

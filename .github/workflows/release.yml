@@ -28,11 +28,12 @@ jobs:
                   cache: pnpm
             - name: Configure private registry
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
               run: node scripts/configure-registry.cjs
             - name: Install Dependencies
               env:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
+                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: pnpm install --frozen-lockfile
             - name: Lint Workspace
@@ -41,12 +42,11 @@ jobs:
               run: pnpm run test:release
             - name: Verify Governance and Airdrop Packages
               run: pnpm run verify:governance
+            - name: Verify Viem Packages
+              run: pnpm run verify:viem
             - name: Verify PerpV3 Package
               run: pnpm -C packages/perpv3-ts run verify:build
             - name: Verify Packed Consumer
-              env:
-                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
             - name: Create Release Pull Request or Publish to npm
               id: changesets
@@ -59,3 +59,11 @@ jobs:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
                   NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
+            - name: Notify Slack
+              if: success() && steps.changesets.outputs.published == 'true'
+              env:
+                  SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+                  SLACK_MESSAGE_SUFFIX: ${{ vars.SLACK_MESSAGE_SUFFIX }}
+                  PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.published-packages }}
+              run: node scripts/slack-notify.js
