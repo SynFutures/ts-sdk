@@ -1,9 +1,10 @@
 const assert = require('node:assert/strict');
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
-const { checkAccess, checkPublishRouting } = require('../publish-sdk.cjs');
+const { artifactDirectory, checkAccess, checkPackedPlan, checkPublishRouting } = require('../publish-sdk.cjs');
 
 const kit = '@derivation-tech/viem-kit';
 const ledger = '@derivation-tech/viem-ledger';
@@ -225,4 +226,99 @@ test('publication requires the actual pnpm scope mapping and package publishConf
         })
     );
     assert.throws(() => checkPublishRouting(env, root), /Unexpected publishConfig registry/);
+});
+
+test('an independently disabled pnpm TLS setting is rejected before a release', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'sdk-pnpm-tls-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'packages'));
+    writeFileSync(
+        join(root, 'pnpm'),
+        `#!/usr/bin/env node
+console.log(JSON.stringify(process.argv[4] === 'strict-ssl' ? false : process.env.NPM_REGISTRY_URL));
+`,
+        { mode: 0o755 }
+    );
+    const env = { PATH: root + ':' + process.env.PATH, HOME: root, NPM_REGISTRY_URL: registry };
+    assert.throws(() => checkPublishRouting(env, root), /pnpm must verify registry TLS/);
+    assert.throws(
+        () => checkPublishRouting({ ...env, PNPM_CONFIG_STRICT_SSL: 'false' }, root),
+        /pnpm must verify registry TLS/
+    );
+});
+
+test('packed directory option requires exactly one directory value', () => {
+    for (const args of [
+        ['--from-pack-dir'],
+        ['--from-pack-dir='],
+        ['--from-pack-dir', '--no-git-tag'],
+        ['--from-pack-dir=.', '--from-pack-dir=.'],
+    ]) {
+        assert.throws(() => artifactDirectory(args), /Expected .*Changesets artifact directory/);
+    }
+    assert.equal(artifactDirectory(['--from-pack-dir', '.']), realpathSync('.'));
+    assert.equal(artifactDirectory(['--from-pack-dir=.']), realpathSync('.'));
+});
+
+test('release validator accepts the installed Changesets pack format and checks file boundaries and private tags', (t) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'sdk-packed-release-')));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const output = join(root, 'artifacts');
+    const write = (file, data) => writeFileSync(file, JSON.stringify(data));
+    const config = join(root, '.changeset/config.json');
+    mkdirSync(join(root, '.changeset'));
+    write(config, { ...require('../../.changeset/config.json'), privatePackages: { version: true, tag: true } });
+    write(join(root, 'package.json'), { name: 'local-release-fixture', private: true });
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages: ['packages/*']\n");
+    const published = { name: '@synfutures/public-fixture', version: '1.0.0' };
+    const privatePkg = { name: '@synfutures/private-fixture', version: '1.0.0' };
+    for (const [dir, manifest] of [
+        ['public', published],
+        ['private', { ...privatePkg, private: true }],
+    ]) {
+        const pkg = join(root, 'packages', dir);
+        mkdirSync(pkg, { recursive: true });
+        write(join(pkg, 'package.json'), manifest);
+    }
+    const input = join(root, 'input.json');
+    const tag = { ...privatePkg, kind: 'tag-only' };
+    write(input, { version: 1, plan: [[{ ...published, kind: 'publish', access: 'restricted', tag: 'latest' }, tag]] });
+    const result = spawnSync(
+        process.execPath,
+        [require.resolve('@changesets/cli/bin.js'), 'pack', '--from-publish-plan', input, '--out-dir', output],
+        {
+            cwd: root,
+            env: { PATH: process.env.PATH, HOME: root, pnpm_config_offline: 'true', COREPACK_ENABLE_NETWORK: '0' },
+            encoding: 'utf8',
+            timeout: 30_000,
+        }
+    );
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    const file = join(output, 'publish-plan.json');
+    const plan = JSON.parse(readFileSync(file, 'utf8'));
+    const [upload] = plan.plan[0];
+    const checkedRegistry = new URL(registry);
+    const check = (entries) => {
+        write(file, { version: 1, plan: [entries] });
+        checkPackedPlan(output, checkedRegistry);
+    };
+    check([upload, tag]);
+    symlinkSync(upload.tarball.path, join(output, 'local.tgz'));
+    const withPath = (path) => ({ ...upload, tarball: { ...upload.tarball, path } });
+    check([withPath('local.tgz')]);
+    for (const entry of [
+        null,
+        { ...tag, version: 'invalid' },
+        { ...tag, name: 'unknown' },
+        { ...upload, kind: 'unknown' },
+        { ...upload, version: '0.0.1' },
+    ]) {
+        assert.throws(() => check([entry]), /Unexpected/);
+    }
+    assert.throws(() => check([withPath('../unused.tgz')]), /outside/);
+    symlinkSync(input, join(output, 'wrong-tree'));
+    assert.throws(() => check([withPath('wrong-tree')]), /inside the selected directory/);
+    rmSync(file);
+    symlinkSync(input, file);
+    assert.throws(() => checkPackedPlan(output, checkedRegistry), /inside the selected directory/);
 });

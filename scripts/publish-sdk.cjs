@@ -1,6 +1,6 @@
 const { spawnSync } = require('node:child_process');
-const { existsSync, readFileSync, readdirSync } = require('node:fs');
-const { join, resolve } = require('node:path');
+const { existsSync, readFileSync, readdirSync, realpathSync, statSync } = require('node:fs');
+const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { trustedRegistry } = require('./configure-registry.cjs');
 const workspace = resolve(__dirname, '..');
 
@@ -138,6 +138,7 @@ function checkDirectory(cwd, registry, env) {
     // silently send a package to the default registry.
     for (const [tool, key] of [
         ['pnpm', '@synfutures:registry'],
+        ['pnpm', 'strict-ssl'],
         ['npm', 'strict-ssl'],
     ]) {
         const cmd = spawnSync(tool, ['config', 'get', key, '--json'], {
@@ -146,15 +147,17 @@ function checkDirectory(cwd, registry, env) {
             encoding: 'utf8',
             timeout: 15_000,
         });
-        if (cmd.status !== 0 || cmd.error) throw Error('Could not verify pnpm registry configuration');
+        if (cmd.status !== 0 || cmd.error) throw Error('Could not verify ' + tool + ' registry configuration');
         let value;
         try {
             value = JSON.parse(cmd.stdout || 'null');
         } catch {
-            throw Error('Invalid pnpm registry configuration');
+            throw Error('Invalid ' + tool + ' registry configuration');
         }
         if (key === 'strict-ssl') {
-            if (value === false || value === 'false') throw Error('pnpm must verify registry TLS certificates');
+            // pnpm 12 returns null for the default; npm reports true.
+            if (value !== true && value !== 'true' && !(tool === 'pnpm' && value === null))
+                throw Error(tool + ' must verify registry TLS certificates');
         } else if (!value || trustedRegistry({ NPM_REGISTRY_URL: value }).href !== registry.href) {
             throw Error('The @synfutures registry must match the trusted release registry');
         }
@@ -163,6 +166,8 @@ function checkDirectory(cwd, registry, env) {
 
 function checkPublishRouting(env, root = workspace) {
     const registry = trustedRegistry(env);
+    if ([env.PNPM_CONFIG_STRICT_SSL, env.pnpm_config_strict_ssl].some((value) => value?.toLowerCase() === 'false'))
+        throw Error('pnpm must verify registry TLS certificates');
     checkDirectory(root, registry, env);
     for (const dir of readdirSync(join(root, 'packages'), { withFileTypes: true })) {
         const cwd = join(root, 'packages', dir.name);
@@ -185,35 +190,66 @@ function checkPublishRouting(env, root = workspace) {
     return registry;
 }
 
+function artifactDirectory(args) {
+    const flag = '--from-pack-dir';
+    const options = args.filter((arg) => arg === flag || arg.startsWith(flag + '='));
+    if (options.length === 0) return;
+    if (options.length !== 1) throw Error('Expected a single Changesets artifact directory');
+    const option = options[0];
+    const dir = option === flag ? args[args.indexOf(option) + 1] : option.slice(flag.length + 1);
+    if (!dir || (option === flag && dir.startsWith('-'))) throw Error('Expected a Changesets artifact directory');
+    return realpathSync(dir);
+}
+
+// Changesets writes paths relative to the selected pack directory. Check both
+// the declared path and the path after following any in-tree symlinks.
+function artifactFile(directory, path) {
+    if (typeof path !== 'string' || !path || isAbsolute(path)) throw Error('Expected a relative artifact file path');
+    const inside = (file) => {
+        const local = relative(directory, file);
+        return local !== '' && local !== '..' && !local.startsWith('..' + sep) && !isAbsolute(local);
+    };
+    const declared = resolve(directory, path);
+    if (!inside(declared)) throw Error('Artifact file is outside the selected directory');
+    const actual = realpathSync(declared);
+    if (!inside(actual) || !statSync(actual).isFile())
+        throw Error('Expected an artifact file inside the selected directory');
+    return actual;
+}
+
+function checkPackedPlan(directory, registry) {
+    const packed = readJson(artifactFile(directory, 'publish-plan.json'));
+    if (packed?.version !== 1 || !Array.isArray(packed.plan) || !packed.plan.every(Array.isArray))
+        throw Error('Unexpected Changesets artifact plan');
+    for (const item of packed.plan.flat()) {
+        if (
+            typeof item?.name !== 'string' ||
+            !/^@synfutures\/[a-z0-9][a-z0-9._-]*$/.test(item.name) ||
+            typeof item.version !== 'string' ||
+            !versionPattern.test(item.version)
+        )
+            throw Error('Unexpected release artifact identity');
+        // Tag-only releases have a package name and version but no tarball.
+        if (item.kind === 'tag-only') continue;
+        if (item.kind !== 'publish') throw Error('Unexpected Changesets release entry');
+        const archive = artifactFile(directory, item.tarball?.path);
+        const tar = spawnSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8' });
+        if (tar.status !== 0) throw Error('Cannot inspect release tarball');
+        const manifest = JSON.parse(tar.stdout);
+        if (manifest.name !== item.name || manifest.version !== item.version)
+            throw Error('Unexpected release artifact identity');
+        checkManifest(manifest, registry);
+    }
+}
+
 async function publish(args, env) {
     const registry = trustedRegistry(env);
+    const directory = artifactDirectory(args);
+    if (directory) checkPackedPlan(directory, registry);
     await verifyBaselines(registry);
     checkPublishRouting(env);
     if (!env.NODE_AUTH_TOKEN) throw Error('Destination registry credential is required');
     if (args[0] === '--check-registry' && args.length === 1) return;
-    // Check prebuilt manifests too: pnpm's tarball publication skips package hooks.
-    const flags = args.filter((arg) => arg === '--from-pack-dir' || arg.startsWith('--from-pack-dir='));
-    if (flags.length > 1) throw Error('Expected a single Changesets artifact directory');
-    if (flags.length) {
-        const dir =
-            flags[0] === '--from-pack-dir'
-                ? args[args.indexOf(flags[0]) + 1]
-                : flags[0].slice('--from-pack-dir='.length);
-        if (!dir) throw Error('Expected a Changesets artifact directory');
-        const packed = readJson(join(dir, 'publish-plan.json'));
-        if (packed.version !== 1 || !Array.isArray(packed.plan)) throw Error('Unexpected Changesets artifact plan');
-        for (const item of packed.plan.flat()) {
-            if (item.kind === 'tag-only') continue;
-            const tar = spawnSync('tar', ['-xOf', resolve(dir, item.tarball.path), 'package/package.json'], {
-                encoding: 'utf8',
-            });
-            if (tar.status !== 0) throw Error('Cannot inspect release tarball');
-            const manifest = JSON.parse(tar.stdout);
-            if (manifest.name !== item.name || manifest.version !== item.version)
-                throw Error('Unexpected release artifact identity');
-            checkManifest(manifest, registry);
-        }
-    }
     // Preserve the action's CHANGESETS_OUTPUT file, git tags and publish lifecycle.
     const result = spawnSync('pnpm', ['exec', 'changeset', 'publish', ...args], { stdio: 'inherit', env });
     if (result.error) throw result.error;
@@ -232,4 +268,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { checkAccess, checkPublishRouting };
+module.exports = { artifactDirectory, checkAccess, checkPackedPlan, checkPublishRouting };
