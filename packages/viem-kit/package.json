@@ -5,7 +5,7 @@
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/derivation-tech/ts-sdk.git",
+        "url": "git+https://github.com/SynFutures/ts-sdk.git",
         "directory": "packages/viem-kit"
     },
     "type": "commonjs",
@@ -135,7 +135,8 @@
         "verify:consumer": "node scripts/verify-consumer.mjs",
         "test:anvil": "jest --config jest.config.cjs --runInBand tests/anvil",
         "typecheck:build": "tsc --ignoreConfig --noEmit --module nodenext --target es2022 --skipLibCheck tsdown.config.mts",
-        "verify:checks": "pnpm run verify:types && pnpm run test && pnpm run typecheck:consumer && pnpm run verify:consumer && pnpm run publint && pnpm run attw"
+        "verify:checks": "pnpm run verify:types && pnpm run test && pnpm run typecheck:consumer && pnpm run verify:consumer && pnpm run publint && pnpm run attw",
+        "prepublishOnly": "node -e \"if (process.env.VIEM_PUBLISH_ENABLED !== 'true') throw Error('Viem publication is disabled during publisher handoff')\""
     },
     "devDependencies": {
         "@arethetypeswrong/cli": "0.18.5",

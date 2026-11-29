@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { copyFileSync, mkdtempSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -29,6 +29,27 @@ function checkInstall() {
         env,
         stdio: 'inherit',
     });
+    const typeFixtures = ['mts', 'cts'].map((extension) => {
+        const path = join(consumer, `consumer.${extension}`);
+        copyFileSync(join(packageDir, 'tests/fixtures/consumer.ts'), path);
+        return path;
+    });
+    execFileSync(
+        'pnpm',
+        [
+            'exec',
+            'tsc',
+            '--ignoreConfig',
+            '--noEmit',
+            '--strict',
+            '--module',
+            'NodeNext',
+            '--target',
+            'ES2022',
+            ...typeFixtures,
+        ],
+        { cwd: packageDir, env, stdio: 'inherit' }
+    );
     const installed = createRequire(join(consumer, 'package.json'));
     assert.equal(typeof installed(name).ledgerToAccount, 'function');
     execFileSync(process.execPath, [join(packageDir, 'tests/fixtures/verify-hid.cjs'), installed.resolve(name)], {

@@ -13,10 +13,10 @@ const overrides = JSON.parse(
     })
 );
 if (overrides?.[VIEM_KIT]) {
-    throw new Error('Replace the local viem-kit override with a released catalog version before publishing.');
+    throw new Error('Replace the local viem-kit override with an exact stable version before publishing.');
 }
 
-// Let pnpm expand the catalog exactly as it will for publication.
+// Let pnpm expand the dependency specifier exactly as it will for publication.
 const temporary = mkdtempSync(join(tmpdir(), 'perpv3-release-check-'));
 try {
     const archive = join(temporary, 'package.tgz');

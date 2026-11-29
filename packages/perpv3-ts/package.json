@@ -223,7 +223,7 @@
         "sdk"
     ],
     "dependencies": {
-        "@derivation-tech/viem-kit": "catalog:",
+        "@derivation-tech/viem-kit": "workspace:1.0.0",
         "viem": "catalog:"
     },
     "peerDependencies": {

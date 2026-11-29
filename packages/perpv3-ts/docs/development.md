@@ -5,8 +5,7 @@ Run workspace commands from the repository root. The dependency lockfile and
 Run `nvm install && nvm use` before workspace commands; CI and release read the same Node version file.
 Published SDK runtime support remains Node.js 22 or later. CI executes the packed ESM/CJS
 consumer on Node 22 to check the lowest supported major version. Development and release
-tools use Node 24. The workspace catalog pins `@derivation-tech/viem-kit` to the
-published `1.0.0`, and `pnpm-lock.yaml` records the package integrity hash.
+tools use Node 24. The workspace builds against the local `@derivation-tech/viem-kit`. Its explicit workspace version packs as the exact stable dependency `1.0.0`.
 
 | Command                                                | Scope and effects                                               |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -167,7 +166,7 @@ Review major upgrades against these current compatibility constraints:
 - Jest uses SWC for transformation. The separate TypeScript checks validate source, tests, tools and consumers.
 - Development stays on Node 24 LTS. Published SDK compatibility and `@types/node`
   stay on Node 22; a newer development runtime must not silently expand the SDK's APIs.
-- To upgrade viem-kit, pin the new stable version in the workspace catalog, refresh
+- To upgrade viem-kit, update the stable workspace dependency in the PerpV3 manifest, refresh
   the lockfile, and run the packed-consumer checks on Node 22 and 24.
 
 Use small commits for configuration migration, dependency updates and mechanical

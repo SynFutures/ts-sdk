@@ -1,5 +1,6 @@
 # Generated or fixed regression data
 **/dist/**
+**/.publish/**
 **/coverage/**
 **/node_modules/**
 **/devnet/.runtime/**

@@ -5,7 +5,7 @@
     "license": "MIT",
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/derivation-tech/ts-sdk.git",
+        "url": "git+https://github.com/SynFutures/ts-sdk.git",
         "directory": "packages/viem-ledger"
     },
     "main": "dist/index.js",
@@ -30,13 +30,15 @@
         "publint": "node scripts/verify-consumer.cjs publint",
         "attw": "node scripts/verify-consumer.cjs attw",
         "verify:compatibility": "node scripts/verify-compatibility.cjs",
-        "verify:consumer": "node scripts/verify-consumer.cjs"
+        "verify:consumer": "node scripts/verify-consumer.cjs",
+        "prepublishOnly": "node -e \"if (process.env.VIEM_PUBLISH_ENABLED !== 'true') throw Error('Viem publication is disabled during publisher handoff')\""
     },
     "dependencies": {
         "@ledgerhq/device-management-kit": "1.9.1",
         "@ledgerhq/device-signer-kit-ethereum": "1.18.1",
         "@ledgerhq/device-transport-kit-node-hid": "1.0.1",
         "@ledgerhq/context-module": "^2.6.0",
+        "@types/ws": "8.18.2",
         "rxjs": "7.8.2"
     },
     "devDependencies": {
