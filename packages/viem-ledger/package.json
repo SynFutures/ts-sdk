@@ -1,0 +1,67 @@
+{
+    "name": "@derivation-tech/viem-ledger",
+    "version": "1.0.0",
+    "description": "Ledger helpers for viem accounts",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/derivation-tech/ts-sdk.git",
+        "directory": "packages/viem-ledger"
+    },
+    "main": "dist/index.js",
+    "types": "dist/index.d.ts",
+    "files": [
+        "dist",
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE"
+    ],
+    "scripts": {
+        "build": "pnpm run clean && tsc -p tsconfig.json && node scripts/stage-package.cjs",
+        "clean": "node -e \"for (const dir of ['dist', '.publish']) require('node:fs').rmSync(dir, { recursive: true, force: true })\"",
+        "test": "node --test tests/*.test.cjs",
+        "format": "prettier --write \"{src,tests,scripts}/**/*.{ts,cjs}\" \"*.{json,md}\"",
+        "format:check": "prettier --check \"{src,tests,scripts}/**/*.{ts,cjs}\" \"*.{json,md}\"",
+        "verify": "pnpm run lint && pnpm run format:check && pnpm run build && pnpm run verify:checks",
+        "prepack": "pnpm run build",
+        "postpublish": "node ../../scripts/slack-notify.js",
+        "lint": "oxlint --type-aware --deny-warnings .",
+        "verify:checks": "pnpm run verify:compatibility && pnpm run verify:consumer",
+        "publint": "node scripts/verify-consumer.cjs publint",
+        "attw": "node scripts/verify-consumer.cjs attw",
+        "verify:compatibility": "node scripts/verify-compatibility.cjs",
+        "verify:consumer": "node scripts/verify-consumer.cjs"
+    },
+    "dependencies": {
+        "@ledgerhq/device-management-kit": "1.9.1",
+        "@ledgerhq/device-signer-kit-ethereum": "1.18.1",
+        "@ledgerhq/device-transport-kit-node-hid": "1.0.1",
+        "@ledgerhq/context-module": "^2.6.0",
+        "rxjs": "7.8.2"
+    },
+    "devDependencies": {
+        "viem": "catalog:",
+        "@types/node": "catalog:",
+        "typescript": "catalog:",
+        "prettier": "catalog:",
+        "publint": "0.3.24",
+        "@arethetypeswrong/cli": "0.18.5"
+    },
+    "peerDependencies": {
+        "viem": "^2.43.3"
+    },
+    "engines": {
+        "node": ">=22"
+    },
+    "type": "commonjs",
+    "bundleDependencies": [
+        "@ledgerhq/device-management-kit",
+        "@ledgerhq/device-signer-kit-ethereum",
+        "@ledgerhq/device-transport-kit-node-hid",
+        "@ledgerhq/context-module"
+    ],
+    "publishConfig": {
+        "directory": ".publish",
+        "linkDirectory": false
+    }
+}

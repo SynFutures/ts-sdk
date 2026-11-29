@@ -1,0 +1,174 @@
+{
+    "name": "@derivation-tech/viem-kit",
+    "version": "1.0.0",
+    "description": "Viem-based web3 kit with address book, contract parsers, and tx handling",
+    "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/derivation-tech/ts-sdk.git",
+        "directory": "packages/viem-kit"
+    },
+    "type": "commonjs",
+    "sideEffects": false,
+    "main": "dist/index.cjs",
+    "module": "dist/index.mjs",
+    "types": "dist/index.d.cts",
+    "exports": {
+        ".": {
+            "node": {
+                "types": "./dist/index.d.cts",
+                "default": "./dist/index.cjs"
+            },
+            "import": {
+                "types": "./dist/index.d.mts",
+                "default": "./dist/index.mjs"
+            },
+            "require": {
+                "types": "./dist/index.d.cts",
+                "default": "./dist/index.cjs"
+            },
+            "default": "./dist/index.mjs"
+        },
+        "./abis": {
+            "node": {
+                "types": "./dist/abis/index.d.cts",
+                "default": "./dist/abis/index.cjs"
+            },
+            "import": {
+                "types": "./dist/abis/index.d.mts",
+                "default": "./dist/abis/index.mjs"
+            },
+            "require": {
+                "types": "./dist/abis/index.d.cts",
+                "default": "./dist/abis/index.cjs"
+            },
+            "default": "./dist/abis/index.mjs"
+        },
+        "./contracts": {
+            "node": {
+                "types": "./dist/contracts/index.d.cts",
+                "default": "./dist/contracts/index.cjs"
+            },
+            "import": {
+                "types": "./dist/contracts/index.d.mts",
+                "default": "./dist/contracts/index.mjs"
+            },
+            "require": {
+                "types": "./dist/contracts/index.d.cts",
+                "default": "./dist/contracts/index.cjs"
+            },
+            "default": "./dist/contracts/index.mjs"
+        },
+        "./utils": {
+            "node": {
+                "types": "./dist/utils/index.d.cts",
+                "default": "./dist/utils/index.cjs"
+            },
+            "import": {
+                "types": "./dist/utils/index.d.mts",
+                "default": "./dist/utils/index.mjs"
+            },
+            "require": {
+                "types": "./dist/utils/index.d.cts",
+                "default": "./dist/utils/index.cjs"
+            },
+            "default": "./dist/utils/index.mjs"
+        },
+        "./node": {
+            "node": {
+                "types": "./dist/node/index.d.cts",
+                "default": "./dist/node/index.cjs"
+            },
+            "import": {
+                "types": "./dist/node/index.d.mts",
+                "default": "./dist/node/index.mjs"
+            },
+            "require": {
+                "types": "./dist/node/index.d.cts",
+                "default": "./dist/node/index.cjs"
+            },
+            "default": "./dist/node/index.mjs"
+        }
+    },
+    "typesVersions": {
+        "*": {
+            "abis": [
+                "dist/abis/index.d.cts"
+            ],
+            "contracts": [
+                "dist/contracts/index.d.cts"
+            ],
+            "utils": [
+                "dist/utils/index.d.cts"
+            ],
+            "node": [
+                "dist/node/index.d.cts"
+            ]
+        }
+    },
+    "files": [
+        "dist",
+        "README.md",
+        "CHANGELOG.md",
+        "LICENSE",
+        "docs"
+    ],
+    "scripts": {
+        "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+        "build": "tsdown --config tsdown.config.mts",
+        "build:check": "tsc --noEmit -p tsconfig.json",
+        "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
+        "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json",
+        "typecheck:consumer": "tsc --noEmit -p tests/consumer-node-next/tsconfig.json",
+        "verify:types": "pnpm run build:check && pnpm run typecheck:test && pnpm run typecheck:examples && pnpm run typecheck:build",
+        "test": "jest --config jest.config.cjs --runInBand tests/unit",
+        "format": "prettier --write \"{src,tests,examples,scripts,docs}/**/*.{ts,cts,mts,js,cjs,mjs,json,md}\" \"*.{ts,cts,mts,js,cjs,mjs,json,md}\"",
+        "format:check": "prettier --check \"{src,tests,examples,scripts,docs}/**/*.{ts,cts,mts,js,cjs,mjs,json,md}\" \"*.{ts,cts,mts,js,cjs,mjs,json,md}\"",
+        "lint": "oxlint --type-aware --deny-warnings .",
+        "lint:fix": "oxlint --type-aware --deny-warnings --fix .",
+        "publint": "publint --pack npm",
+        "attw": "npm --ignore-scripts exec -- attw --pack .",
+        "verify": "pnpm run lint && pnpm run format:check && pnpm run build && pnpm run verify:checks",
+        "pack": "npm pack",
+        "prepack": "pnpm run build && pnpm run build:check",
+        "postpublish": "node ../../scripts/slack-notify.js",
+        "verify:consumer": "node scripts/verify-consumer.mjs",
+        "test:anvil": "jest --config jest.config.cjs --runInBand tests/anvil",
+        "typecheck:build": "tsc --ignoreConfig --noEmit --module nodenext --target es2022 --skipLibCheck tsdown.config.mts",
+        "verify:checks": "pnpm run verify:types && pnpm run test && pnpm run typecheck:consumer && pnpm run verify:consumer && pnpm run publint && pnpm run attw"
+    },
+    "devDependencies": {
+        "@arethetypeswrong/cli": "0.18.5",
+        "@derivation-tech/viem-ledger": "workspace:*",
+        "@jest/globals": "catalog:",
+        "@types/node": "catalog:",
+        "jest": "catalog:",
+        "prettier": "catalog:",
+        "publint": "0.3.24",
+        "typescript": "catalog:",
+        "viem": "catalog:",
+        "tsdown": "0.23.7",
+        "esbuild": "0.28.2",
+        "@swc/core": "1.16.22",
+        "@swc/jest": "0.2.39"
+    },
+    "peerDependencies": {
+        "@derivation-tech/viem-ledger": "^1.0.0",
+        "viem": "^2.43.3"
+    },
+    "peerDependenciesMeta": {
+        "@derivation-tech/viem-ledger": {
+            "optional": true
+        }
+    },
+    "engines": {
+        "node": ">=22"
+    },
+    "keywords": [
+        "viem",
+        "web3",
+        "ethereum",
+        "context",
+        "blockchain"
+    ]
+}
