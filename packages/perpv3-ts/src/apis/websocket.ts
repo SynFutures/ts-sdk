@@ -1027,14 +1027,11 @@ class PublicWebsocketConnection {
     }
 }
 
-// Market-list frames may omit chainId. Keep common subscriptions for different chains
-// on different sockets so the connection identifies the source even for an empty list.
+// Market-list and portfolio frames may omit chainId. Keep those subscriptions for
+// different chains on different sockets so the connection identifies the source.
 export class PublicWebsocketClient extends PublicWebsocketConnection {
-    private primaryCommonChain?: number;
-    private readonly otherCommonChains = new Map<
-        number,
-        { connection: PublicWebsocketConnection; subscribers: number }
-    >();
+    private primaryChain?: number;
+    private readonly otherChains = new Map<number, { connection: PublicWebsocketConnection; subscribers: number }>();
     private readonly options: PublicWebsocketClientOptions;
 
     constructor(options: PublicWebsocketClientOptions = {}) {
@@ -1044,20 +1041,29 @@ export class PublicWebsocketClient extends PublicWebsocketConnection {
 
     override connect(): void {
         super.connect();
-        for (const { connection } of this.otherCommonChains.values()) connection.connect();
+        for (const { connection } of this.otherChains.values()) connection.connect();
     }
 
     override close(): void {
-        for (const { connection } of this.otherCommonChains.values()) connection.close();
+        for (const { connection } of this.otherChains.values()) connection.close();
         super.close();
+    }
+
+    override subscribePortfolio(
+        params: PortfolioSubscribeParams,
+        handler: StreamHandler<PortfolioStreamData, PortfolioSubscribeParams>
+    ): PublicWebsocketSubscription {
+        if (this.onPrimaryChain(params.chainId)) return super.subscribePortfolio(params, handler);
+        return this.subscribeOnOtherChain(params.chainId, (connection) =>
+            connection.subscribePortfolio(params, handler)
+        );
     }
 
     override subscribeCommon(
         params: CommonSubscribeParams,
         handler: StreamHandler<MarketListChangedData | BlockNumChangedData, CommonSubscribeParams>
     ): PublicWebsocketSubscription {
-        this.primaryCommonChain ??= params.chainId;
-        if (params.chainId === this.primaryCommonChain) return super.subscribeCommon(params, handler);
+        if (this.onPrimaryChain(params.chainId)) return super.subscribeCommon(params, handler);
         return this.subscribeOnOtherChain(params.chainId, (connection) => connection.subscribeCommon(params, handler));
     }
 
@@ -1067,10 +1073,9 @@ export class PublicWebsocketClient extends PublicWebsocketConnection {
         streams?: string | string[]
     ): PublicWebsocketSubscription {
         const wire = buildWsRequestParams(params);
-        if (wire.type === 'common') {
+        if (wire.type === 'common' || wire.type === 'portfolio') {
             const chainId = parseOptionalNumber(wire.chainId) ?? 0;
-            this.primaryCommonChain ??= chainId;
-            if (chainId !== this.primaryCommonChain) {
+            if (!this.onPrimaryChain(chainId)) {
                 return this.subscribeOnOtherChain(chainId, (connection) =>
                     connection.subscribeRaw(params, handler, streams)
                 );
@@ -1079,16 +1084,21 @@ export class PublicWebsocketClient extends PublicWebsocketConnection {
         return super.subscribeRaw(params, handler, streams);
     }
 
+    private onPrimaryChain(chainId: number): boolean {
+        this.primaryChain ??= chainId;
+        return chainId === this.primaryChain;
+    }
+
     private subscribeOnOtherChain(
         chainId: number,
         subscribe: (connection: PublicWebsocketConnection) => PublicWebsocketSubscription
     ): PublicWebsocketSubscription {
-        const group = this.otherCommonChains.get(chainId) ?? {
+        const group = this.otherChains.get(chainId) ?? {
             connection: new PublicWebsocketConnection(this.options, this.requestIds),
             subscribers: 0,
         };
         const subscription = subscribe(group.connection);
-        this.otherCommonChains.set(chainId, group);
+        this.otherChains.set(chainId, group);
         group.subscribers++;
         let subscribed = true;
         return {
@@ -1097,7 +1107,7 @@ export class PublicWebsocketClient extends PublicWebsocketConnection {
                 subscribed = false;
                 subscription.unsubscribe();
                 if (--group.subscribers === 0) {
-                    this.otherCommonChains.delete(chainId);
+                    this.otherChains.delete(chainId);
                     group.connection.close();
                 }
             },
