@@ -9,8 +9,8 @@ fields from viem. Fees, gas, nonce and `dataSuffix` pass through the same send p
 The SDK encodes calldata once before async transaction parsing.
 
 ```ts
-import { assertTransactionSuccess, sendContractTransaction } from '@derivation-tech/viem-kit';
-import type { TxContext } from '@derivation-tech/viem-kit';
+import { assertTransactionSuccess, sendContractTransaction } from '@synfutures/viem-kit';
+import type { TxContext } from '@synfutures/viem-kit';
 import { erc20Abi } from 'viem';
 import type { Address } from 'viem';
 
@@ -111,7 +111,7 @@ configure SDK-created console loggers and do not mutate injected loggers.
 ```ts
 import { erc20Abi } from 'viem';
 import type { Address, PublicClient, WalletClient } from 'viem';
-import { batchSendLocalTransactions, defineWriteRequest } from '@derivation-tech/viem-kit';
+import { batchSendLocalTransactions, defineWriteRequest } from '@synfutures/viem-kit';
 
 export function sendTransfer(
     publicClient: PublicClient,

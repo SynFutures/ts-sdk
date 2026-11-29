@@ -6,7 +6,7 @@ export default defineConfig({
     format: ['cjs', 'esm'],
     target: 'es2022',
     platform: 'neutral',
-    deps: { neverBundle: [/^node:/, /^viem(?:\/|$)/, '@derivation-tech/viem-ledger'] },
+    deps: { neverBundle: [/^node:/, /^viem(?:\/|$)/, '@synfutures/viem-ledger'] },
     // Bundled CJS declarations leak rolldown's namespace helper; per-module output avoids it.
     unbundle: true,
     dts: { sourcemap: false },

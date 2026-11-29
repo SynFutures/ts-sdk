@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 
-const VIEM_KIT = '@derivation-tech/viem-kit';
+const VIEM_KIT = '@synfutures/viem-kit';
 
 const overrides = JSON.parse(
     execFileSync('pnpm', ['config', 'get', 'overrides', '--json'], {

@@ -1,4 +1,4 @@
-import { assertTransactionSuccess } from '@derivation-tech/viem-kit';
+import { assertTransactionSuccess } from '@synfutures/viem-kit';
 import { CURRENT_GATE_ABI, encodeDepositParam } from '../../index';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

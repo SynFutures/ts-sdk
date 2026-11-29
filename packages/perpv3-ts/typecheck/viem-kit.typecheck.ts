@@ -1,5 +1,5 @@
 import { zeroAddress } from 'viem';
-import type { TypedWriteRequest } from '@derivation-tech/viem-kit';
+import type { TypedWriteRequest } from '@synfutures/viem-kit';
 import { CURRENT_GATE_ABI } from '../src/abis';
 
 const typedDeposit = {

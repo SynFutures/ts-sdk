@@ -19,8 +19,8 @@
         "format:check": "prettier --check .",
         "release:version": "changeset version && pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile",
         "test:release": "node --test scripts/tests/*.test.cjs",
-        "build:viem": "pnpm --filter \"@derivation-tech/*\" run build",
-        "verify:viem": "pnpm run build:viem && pnpm --filter \"@derivation-tech/*\" run verify:checks",
+        "build:viem": "pnpm --filter @synfutures/viem-kit --filter @synfutures/viem-ledger run build",
+        "verify:viem": "pnpm run build:viem && pnpm --filter @synfutures/viem-kit --filter @synfutures/viem-ledger run verify:checks",
         "build:governance": "pnpm --filter @synfutures/airdrop --filter \"@synfutures/*governance*\" run build",
         "verify:governance": "pnpm run build:governance && pnpm --filter @synfutures/airdrop --filter \"@synfutures/*governance*\" run test",
         "test:governance-consumers": "node scripts/verify-governance-consumers.cjs"

@@ -266,7 +266,7 @@ importers:
 
   packages/perpv3-ts:
     dependencies:
-      '@derivation-tech/viem-kit':
+      '@synfutures/viem-kit':
         specifier: workspace:1.0.0
         version: link:../viem-kit
       viem:
@@ -324,9 +324,6 @@ importers:
       '@arethetypeswrong/cli':
         specifier: 0.18.5
         version: 0.18.5
-      '@derivation-tech/viem-ledger':
-        specifier: workspace:*
-        version: link:../viem-ledger
       '@jest/globals':
         specifier: 'catalog:'
         version: 30.5.2(supports-color@8.1.1)
@@ -336,6 +333,9 @@ importers:
       '@swc/jest':
         specifier: 0.2.39
         version: 0.2.39(@swc/core@1.16.22)
+      '@synfutures/viem-ledger':
+        specifier: workspace:*
+        version: link:../viem-ledger
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
@@ -1730,7 +1730,7 @@ packages:
     resolution: {integrity: sha512-V6Mnml8v09QALx6K0elJ7o9K/MkVDtW3t6L+7Ou/JcWtb3xwId2AH4FeOceySd2JaO87IMw4+6vSZxLm34LPbw==}
 
   '@synfutures/v3-contracts@0.0.2':
-    resolution: {integrity: sha512-bTaYIvi1ffcdziEV93tUGfjDfnF82PEiYmLgcQOX9v3Ih7BZ+J6JgjA6SMhnNnmYbwVEFfUuBeRhhgkhsTfPDw==, tarball: http://18.167.68.54:4873/@synfutures/v3-contracts/-/v3-contracts-0.0.2.tgz}
+    resolution: {integrity: sha512-bTaYIvi1ffcdziEV93tUGfjDfnF82PEiYmLgcQOX9v3Ih7BZ+J6JgjA6SMhnNnmYbwVEFfUuBeRhhgkhsTfPDw==}
 
   '@tsconfig/node10@1.0.11':
     resolution: {integrity: sha512-DcRjDCujK/kCk/cUe8Xz8ZSpm8mS3mNNpta+jGCA6USEDfktlNvm1+IuZ9eTcDbNk41BHwpHHeW+N1lKCz4zOw==}

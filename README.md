@@ -14,9 +14,9 @@ entry that matches your deployment in the [major-version migration guide](docs/g
 Run `pnpm run verify:governance` for the package tests and `pnpm run test:governance-consumers`
 to install and audit each packed package in a separate empty project.
 
-The workspace also maintains [viem-kit](packages/viem-kit/README.md) and
-[viem-ledger](packages/viem-ledger/README.md) under their existing
-`@derivation-tech` names. Run `pnpm run verify:viem` to build both packages
+The workspace also maintains [@synfutures/viem-kit](packages/viem-kit/README.md) and
+its optional Ledger adapter, [@synfutures/viem-ledger](packages/viem-ledger/README.md).
+Run `pnpm run verify:viem` to build both packages
 and check their types, unit tests and packed consumers. Run the kit's local
 chain tests with `pnpm -C packages/viem-kit run test:anvil`.
 
@@ -30,15 +30,15 @@ is preserved at the source release commit.
 ## Development
 
 Use Node.js 24 LTS (pinned in `.nvmrc`) and the pnpm version pinned in `package.json`.
-Published PerpV3 runtime support starts at Node.js 22. Configure registry access for
-`@synfutures` (development contract artifacts) and `@derivation-tech` (viem-kit).
+Published PerpV3 runtime support starts at Node.js 22. Configure the `@synfutures`
+scope to use the team's HTTPS registry for development contract artifacts and released SDKs.
 
 ```sh
 nvm install
 nvm use
 pnpm install --frozen-lockfile
 pnpm run build
-NPM_CONFIG_USERCONFIG="$HOME/.npmrc" pnpm -C packages/perpv3-ts run verify
+pnpm -C packages/perpv3-ts run verify
 pnpm -C packages/perpv3-ts run test:devnet
 ```
 
@@ -48,8 +48,7 @@ See [development and validation](packages/perpv3-ts/docs/development.md) for
 individual commands, snapshot handling and test boundaries.
 
 PerpV3 builds against the local viem-kit workspace package. Its packed dependency is pinned to the exact stable version, currently `1.0.0`.
-The packed consumer uses `NPM_CONFIG_USERCONFIG` to find the scoped npm configuration.
-Adjust the path above if your configuration lives elsewhere.
+The packed consumer installs both the PerpV3 and kit tarballs into an empty project.
 
 ## Documentation
 

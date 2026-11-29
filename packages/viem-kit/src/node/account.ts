@@ -2,17 +2,17 @@ import { isAddressEqual, type Account } from 'viem';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import type { ChainKit } from '../chain-kit';
 
-const LEDGER_MODULE_ID = '@derivation-tech/viem-ledger';
+const LEDGER_MODULE_ID = '@synfutures/viem-ledger';
 
-let ledgerModulePromise: Promise<typeof import('@derivation-tech/viem-ledger')> | null = null;
+let ledgerModulePromise: Promise<typeof import('@synfutures/viem-ledger')> | null = null;
 
-function loadLedgerModule(): Promise<typeof import('@derivation-tech/viem-ledger')> {
-    ledgerModulePromise ??= import('@derivation-tech/viem-ledger').catch((error: unknown) => {
+function loadLedgerModule(): Promise<typeof import('@synfutures/viem-ledger')> {
+    ledgerModulePromise ??= import('@synfutures/viem-ledger').catch((error: unknown) => {
         ledgerModulePromise = null;
         const code = (error as { code?: unknown } | null)?.code;
         if (code === 'ERR_MODULE_NOT_FOUND' || code === 'MODULE_NOT_FOUND') {
             throw new Error(
-                `Ledger signer requested but ${LEDGER_MODULE_ID} is not installed. Install it alongside @derivation-tech/viem-kit to enable Ledger support.`,
+                `Ledger signer requested but ${LEDGER_MODULE_ID} is not installed. Install it alongside @synfutures/viem-kit to enable Ledger support.`,
                 { cause: error }
             );
         }

@@ -5,7 +5,7 @@
 ## Chain instances
 
 ```ts
-import { ChainKit } from '@derivation-tech/viem-kit';
+import { ChainKit } from '@synfutures/viem-kit';
 import { createPublicClient, http } from 'viem';
 import { mainnet } from 'viem/chains';
 
@@ -50,7 +50,7 @@ A fresh local kit contains its native token only.
 ## Parsers
 
 ```ts
-import { ChainKit, createContractParser } from '@derivation-tech/viem-kit';
+import { ChainKit, createContractParser } from '@synfutures/viem-kit';
 import { erc20Abi } from 'viem';
 import { mainnet } from 'viem/chains';
 

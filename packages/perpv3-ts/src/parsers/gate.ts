@@ -1,4 +1,4 @@
-import type { Address, ContractParser, ErrorParserMap, Hex } from '@derivation-tech/viem-kit';
+import type { Address, ContractParser, ErrorParserMap, Hex } from '@synfutures/viem-kit';
 import { decodeAbiParameters } from 'viem';
 import { decodeAddParam, decodeParamForDepositAndWithdraw } from '../utils/decode';
 import {

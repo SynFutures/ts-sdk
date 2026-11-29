@@ -11,8 +11,10 @@ RPC selection, approvals and receipt-success decisions.
 pnpm add @synfutures/perpv3-ts viem
 ```
 
-This version of PerpV3 depends on the published `@derivation-tech/viem-kit@1.0.0`.
-Configure registry access for both the `@synfutures` and `@derivation-tech` scopes.
+This version of PerpV3 declares an exact dependency on `@synfutures/viem-kit@1.0.0`.
+Configure registry access for the `@synfutures` scope.
+Applications that import Kit directly should use the same package and version to
+share runtime objects such as loggers and transaction error classes.
 To test this branch before its PerpV3 release, run `pnpm install --frozen-lockfile`
 at the repository root and follow the [development guide](docs/development.md).
 

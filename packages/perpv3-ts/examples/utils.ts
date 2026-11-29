@@ -1,7 +1,7 @@
 import type { Address, Chain, PublicClient, WalletClient } from 'viem';
 import { createPublicClient, http } from 'viem';
 import * as chains from 'viem/chains';
-import { ChainKit, ERC20, assertTransactionSuccess } from '@derivation-tech/viem-kit';
+import { ChainKit, ERC20, assertTransactionSuccess } from '@synfutures/viem-kit';
 import { abs, wdiv } from '@synfutures/perpv3-ts/math';
 import { WAD, ZERO } from '@synfutures/perpv3-ts/constants';
 import { PlaceInput, RemoveInput } from '@synfutures/perpv3-ts/actions';

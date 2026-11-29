@@ -12,10 +12,10 @@ it('coalesces concurrent Ledger lookups and reacquires the account after the dev
     const otherDevice = { ...privateKeyToAccount(`0x${'2'.padStart(64, '0')}`), source: 'ledger' as const };
     const independent = { ...account };
     const acquire = jest
-        .fn<typeof import('@derivation-tech/viem-ledger').ledgerToAccount>()
+        .fn<typeof import('@synfutures/viem-ledger').ledgerToAccount>()
         .mockResolvedValueOnce(account)
         .mockResolvedValueOnce(independent);
-    jest.doMock('@derivation-tech/viem-ledger', () => ({
+    jest.doMock('@synfutures/viem-ledger', () => ({
         deriveLedgerPath: () => ({ path: "m/44'/60'/0'/0/0" }),
         ledgerToAccount: acquire,
     }));

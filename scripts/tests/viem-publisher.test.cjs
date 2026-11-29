@@ -1,12 +1,10 @@
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { join } = require('node:path');
 const { test } = require('node:test');
-const { checkAccess } = require('../publish-sdk.cjs');
+const { checkAccess, checkPublishRouting } = require('../publish-sdk.cjs');
 
-const script = resolve(__dirname, '../publish-sdk.cjs');
 const kit = '@derivation-tech/viem-kit';
 const ledger = '@derivation-tech/viem-ledger';
 const registry = 'https://example.invalid/repository/npm/';
@@ -37,9 +35,21 @@ function registryFixture(t) {
                 },
             },
         });
+    }
+    for (const dir of ['viem-kit', 'viem-ledger']) {
+        const manifest = require('../../packages/' + dir + '/package.json');
+        const name = '@synfutures/' + dir;
+        const key = name.replace('/', '%2f');
+        const latest = dir === 'viem-kit' ? '0.0.3' : '0.0.4';
+        const available = dir === 'viem-kit' ? { [manifest.version]: { name, version: manifest.version } } : {};
+        records.set(key, {
+            name,
+            'dist-tags': { latest },
+            versions: { [latest]: { name, version: latest }, ...available },
+        });
         const acl = '-/package/' + key + '/collaborators';
-        authenticated.push(acl);
-        records.set(acl, { publisher: name === kit ? 'write' : 'read-write' });
+        authenticated.push(key, acl);
+        records.set(acl, { publisher: dir === 'viem-kit' ? 'write' : 'read-write' });
     }
     authenticated.unshift('-/whoami');
     records.set('-/whoami', { username: 'publisher' });
@@ -125,14 +135,14 @@ test('missing credentials are reported only after anonymous verification', async
 
 test('both ACL outcomes are checked when one denies access or the API is unavailable', async (t) => {
     const { records, anonymous, authenticated, checkRequests } = registryFixture(t);
-    records.set(authenticated[1], new Response('sensitive server error body', { status: 404 }));
-    records.set(authenticated[2], { publisher: 'read-only' });
+    records.set(authenticated[2], new Response('sensitive server error body', { status: 404 }));
+    records.set(authenticated[4], { publisher: 'read-only' });
     await assert.rejects(checkAccess(credentials), {
         message:
             'Registry returned HTTP 404 for ' +
-            kit +
+            '@synfutures/viem-kit' +
             ' collaborator permissions\nThe registry did not confirm package write access for ' +
-            ledger,
+            '@synfutures/viem-ledger',
     });
     checkRequests([...anonymous, ...authenticated]);
 });
@@ -140,103 +150,79 @@ test('both ACL outcomes are checked when one denies access or the API is unavail
 test('unavailable identity and registries without package ACL support report all three outcomes', async (t) => {
     const { records, anonymous, authenticated, checkRequests } = registryFixture(t);
     records.set('-/whoami', new Response('sensitive server error body', { status: 403 }));
-    records.set(authenticated[1], new Response('not JSON', { status: 200 }));
-    records.set(authenticated[2], { publisher: 'read-write' });
+    records.set(authenticated[2], new Response('not JSON', { status: 200 }));
+    records.set(authenticated[4], { publisher: 'read-write' });
     await assert.rejects(checkAccess(credentials), {
         message:
             'Registry returned HTTP 403 for publisher identity\nRegistry returned invalid metadata for ' +
-            kit +
+            '@synfutures/viem-kit' +
             ' collaborator permissions\nCannot verify ' +
-            ledger +
+            '@synfutures/viem-ledger' +
             ' permission without a confirmed identity',
     });
     checkRequests([...anonymous, ...authenticated]);
 });
 
-function runRelease(t, releases, args = [], optIn = '') {
-    const dir = mkdtempSync(join(tmpdir(), 'viem-publisher-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    writeFileSync(
-        join(dir, 'pnpm'),
-        `#!/usr/bin/env node
-const fs = require('node:fs');
-const args = process.argv.slice(2);
-fs.appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n');
-if (args[2] === 'publish-plan') fs.writeFileSync(args[4], process.env.FIXTURE_PLAN);
-`,
-        { mode: 0o755 }
+test('target state distinguishes a missing package, missing version and an already released version', async (t) => {
+    const { records, authenticated } = registryFixture(t);
+    const output = [];
+    t.mock.method(console, 'log', (line) => output.push(line));
+    await checkAccess(credentials);
+    const kitVersion = require('../../packages/viem-kit/package.json').version;
+    const ledgerVersion = require('../../packages/viem-ledger/package.json').version;
+    assert.ok(output.includes('@synfutures/viem-kit: latest 0.0.3; checkout version ' + kitVersion + ' is published'));
+    assert.ok(
+        output.includes(
+            '@synfutures/viem-ledger: latest 0.0.4; checkout version ' + ledgerVersion + ' is not published'
+        )
     );
-    writeFileSync(join(dir, 'calls.jsonl'), '');
-    writeFileSync(join(dir, 'publish-plan.json'), JSON.stringify({ version: 1, plan: [releases] }));
-    const result = spawnSync(process.execPath, [script, ...args], {
-        cwd: dir,
-        env: {
-            PATH: dir + ':' + process.env.PATH,
-            VIEM_PUBLISH_ENABLED: optIn,
-            FIXTURE_PLAN: JSON.stringify({ version: 1, plan: [releases] }),
-        },
-        encoding: 'utf8',
-    });
-    assert.ifError(result.error);
-    const calls = readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
-    return { result, calls };
-}
+    records.set(authenticated[1], new Response('', { status: 404 }));
+    await checkAccess(credentials);
+    assert.ok(
+        output.some((message) => message.includes('@synfutures/viem-kit@' + kitVersion + ': package not visible'))
+    );
+});
 
-test('a frozen viem upload aborts the whole plan before Changesets publishes any packages', (t) => {
-    for (const name of [kit, ledger]) {
-        const { result, calls } = runRelease(t, [
-            { name: '@synfutures/perpv3-ts', kind: 'publish' },
-            { name, kind: 'publish' },
-        ]);
-        assert.notEqual(result.status, 0);
-        assert.match(result.stderr, /disabled during publisher handoff/);
-        assert.deepEqual(
-            calls.map((args) => args[2]),
-            ['publish-plan']
+test('publication requires the actual pnpm scope mapping and package publishConfig to match the secure registry', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'sdk-publish-routing-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const folder = join(root, 'packages', 'test');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true }));
+    const setManifest = (publishConfig) =>
+        writeFileSync(
+            join(folder, 'package.json'),
+            JSON.stringify({ name: '@synfutures/test', version: '1.0.0', publishConfig })
         );
-    }
-});
-
-test('unrelated releases, tags, and the original publish arguments survive the handoff gate', (t) => {
-    const { result, calls } = runRelease(
-        t,
-        [
-            { name: '@synfutures/perpv3-ts', kind: 'publish' },
-            { name: kit, kind: 'tag-only' },
-        ],
-        ['--tag', 'next']
+    setManifest({});
+    const file = join(root, 'test.npmrc');
+    const env = {
+        PATH: process.env.PATH,
+        HOME: root,
+        NPM_CONFIG_USERCONFIG: file,
+        PNPM_CONFIG_NPMRC_AUTH_FILE: file,
+        NPM_REGISTRY_URL: registry,
+    };
+    writeFileSync(file, '');
+    assert.throws(() => checkPublishRouting(env, root), /registry must match/);
+    writeFileSync(file, '@synfutures:registry=https://other.invalid/\n');
+    assert.throws(() => checkPublishRouting(env, root), /registry must match/);
+    writeFileSync(file, '@synfutures:registry=' + registry + '\nstrict-ssl=false\n');
+    assert.throws(() => checkPublishRouting(env, root), /verify registry TLS/);
+    writeFileSync(file, '@synfutures:registry=' + registry + '\n');
+    assert.equal(checkPublishRouting(env, root).href, registry);
+    setManifest({ registry: 'https://other.invalid/' });
+    assert.throws(() => checkPublishRouting(env, root), /Unexpected publishConfig registry/);
+    setManifest({ directory: '.publish' });
+    mkdirSync(join(folder, '.publish'));
+    writeFileSync(
+        join(folder, '.publish/package.json'),
+        JSON.stringify({
+            name: '@synfutures/test',
+            version: '1.0.0',
+            publishConfig: { registry: 'https://other.invalid/' },
+        })
     );
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls[1], ['exec', 'changeset', 'publish', '--tag', 'next']);
-    const enabled = runRelease(t, [{ name: ledger, kind: 'publish' }], [], 'true');
-    assert.equal(enabled.result.status, 0);
-    assert.deepEqual(enabled.calls, [['exec', 'changeset', 'publish']]);
-});
-
-test('prebuilt artifact plans follow the same scope gate', (t) => {
-    const blocked = runRelease(t, [{ kind: 'publish', name: ledger }], ['--from-pack-dir=.']);
-    assert.notEqual(blocked.result.status, 0);
-    assert.match(blocked.result.stderr, /disabled during publisher handoff/);
-    assert.deepEqual(blocked.calls, []);
-    const permitted = runRelease(t, [{ kind: 'publish', name: '@synfutures/perpv3-ts' }], ['--from-pack-dir', '.']);
-    assert.equal(permitted.result.status, 0);
-    assert.deepEqual(permitted.calls, [['exec', 'changeset', 'publish', '--from-pack-dir', '.']]);
-});
-
-test('each package upload lifecycle enforces the handoff independently of the plan', () => {
-    for (const name of ['viem-kit', 'viem-ledger']) {
-        const manifest = require('../../packages/' + name + '/package.json');
-        for (const [value, status] of [
-            ['', 1],
-            ['false', 1],
-            ['true', 0],
-        ]) {
-            const result = spawnSync(manifest.scripts.prepublishOnly, {
-                env: { PATH: process.env.PATH, VIEM_PUBLISH_ENABLED: value },
-                shell: true,
-                encoding: 'utf8',
-            });
-            assert.equal(result.status, status);
-        }
-    }
+    assert.throws(() => checkPublishRouting(env, root), /Unexpected publishConfig registry/);
 });

@@ -5,7 +5,7 @@ Run workspace commands from the repository root. The dependency lockfile and
 Run `nvm install && nvm use` before workspace commands; CI and release read the same Node version file.
 Published SDK runtime support remains Node.js 22 or later. CI executes the packed ESM/CJS
 consumer on Node 22 to check the lowest supported major version. Development and release
-tools use Node 24. The workspace builds against the local `@derivation-tech/viem-kit`. Its explicit workspace version packs as the exact stable dependency `1.0.0`.
+tools use Node 24. The workspace builds against the local `@synfutures/viem-kit`. Its explicit workspace version packs as the exact stable dependency `1.0.0`.
 
 | Command                                                | Scope and effects                                               |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -95,12 +95,11 @@ preserve fixed regression inputs and expectations without selecting a live chain
 
 ## Published package checks
 
-`verify:consumer` checks the existing build through one `pnpm pack` tarball, with
-lifecycle hooks disabled. It installs that tarball into an empty npm project and
-resolves viem-kit from the configured `@derivation-tech` registry. Set
-`NPM_CONFIG_USERCONFIG` to the path of the npmrc that maps the scope and grants read
-access. If the file references `NODE_AUTH_TOKEN`, supply that environment variable
-as well. Only the npm install subprocess receives the configuration and token.
+`verify:consumer` packs the local builds of PerpV3 and `@synfutures/viem-kit` with
+lifecycle hooks disabled. It installs both tarballs into an empty npm project,
+checks PerpV3's exact dependency against the installed kit version, and verifies
+that the consumer and PerpV3 resolve the same kit instance. This works before the
+candidate kit reaches the registry. Build both packages first with `pnpm run build`.
 The verifier runs strict `publint` and `attw --profile node16`, then
 compiles and executes ESM/CJS consumers, checks all public entries and shared class/logger
 identity, and bundles a browser consumer using a direct esbuild dependency.
@@ -129,11 +128,10 @@ Changesets 3 and `changesets/action@v2` share the root release commands:
 - `pnpm run release` publishes packages. Versioning and publishing require release authorization.
 
 The workflow uses the v2 inputs `version-script`, `publish-script` and `github-token`.
-Workflows use `scripts/configure-registry.cjs` to create a temporary npm
-config preserving both private registry scopes (`@synfutures` and
-`@derivation-tech`). pnpm reads it through `PNPM_CONFIG_NPMRC_AUTH_FILE`. Its token is
-supplied through `NODE_AUTH_TOKEN` to workspace installation, publication and the dedicated packed-consumer check.
-Within that check only the npm install subprocess receives credentials for a registry-backed kit.
+Workflows use `scripts/configure-registry.cjs` to create a temporary npm config
+for the scoped registry. pnpm reads it through `PNPM_CONFIG_NPMRC_AUTH_FILE` and
+uses `NODE_AUTH_TOKEN` for workspace installation and publication. The packed
+PerpV3 check installs its two local artifacts without private registry credentials.
 
 Changesets 3 skips private-package versioning by default and defaults peer-dependent
 bumps to patch. Describe incompatible public changes with an explicit changeset;

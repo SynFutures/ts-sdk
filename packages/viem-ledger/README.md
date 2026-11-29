@@ -1,13 +1,15 @@
-# @derivation-tech/viem-ledger
+# @synfutures/viem-ledger
 
 Ledger-backed viem local accounts for Node.js applications. The account supports
 transaction, personal-message and EIP-712 signing through Ledger's Device Management
 Kit, Ethereum Signer Kit and Node HID transport.
 
+When migrating from `@derivation-tech/viem-ledger`, change the package name in your dependencies and imports to `@synfutures/viem-ledger`.
+
 ## Installation and account creation
 
 ```sh
-pnpm add @derivation-tech/viem-ledger viem
+pnpm add @synfutures/viem-ledger viem
 ```
 
 The adapter ships its locked Ledger SDK dependencies, including the patched
@@ -19,7 +21,7 @@ app. Calling `ledgerToAccount` opens the device connection and reads the account
 creating a wallet client alone does not broadcast a transaction.
 
 ```ts
-import { ledgerToAccount, disconnectLedger } from '@derivation-tech/viem-ledger';
+import { ledgerToAccount, disconnectLedger } from '@synfutures/viem-ledger';
 import { createWalletClient, http } from 'viem';
 import { base } from 'viem/chains';
 
@@ -142,6 +144,6 @@ do not broadcast transactions or prove hardware compatibility.
 ## Multiple accounts
 
 `ledgerToAccount` resolves one account per call. Expand ranges in the application,
-or import `expandSignerIdPattern` from `@derivation-tech/viem-kit/node` when using
+or import `expandSignerIdPattern` from `@synfutures/viem-kit/node` when using
 viem-kit. Range expansion does not coordinate nonces or device access across
 independent applications.

@@ -25,10 +25,10 @@ import {
     TransactionRevertedError,
     TransactionSubmissionError,
     WRAPPED_NATIVE_TOKENS,
-} from '@derivation-tech/viem-kit';
-import type { TypedWriteRequest } from '@derivation-tech/viem-kit';
-import * as utils from '@derivation-tech/viem-kit/utils';
-import { ArtifactHelper, deployBytecode, getAccount } from '@derivation-tech/viem-kit/node';
+} from '@synfutures/viem-kit';
+import type { TypedWriteRequest } from '@synfutures/viem-kit';
+import * as utils from '@synfutures/viem-kit/utils';
+import { ArtifactHelper, deployBytecode, getAccount } from '@synfutures/viem-kit/node';
 
 // @ts-expect-error Receipt diagnosis is internal; consumers await sent.diagnostics.
 assert.equal(utils.diagnoseReceipt, undefined);
@@ -39,15 +39,15 @@ assert.equal(TransactionRevertedError, utils.TransactionRevertedError);
 assert.equal(LoggerFactory, utils.LoggerFactory);
 const require = createRequire(import.meta.url);
 for (const subpath of ['', '/abis', '/contracts', '/utils', '/node']) {
-    const specifier = `@derivation-tech/viem-kit${subpath}`;
+    const specifier = `@synfutures/viem-kit${subpath}`;
     const esm = (await import(specifier)) as Record<string, unknown>;
     const commonjs = require(specifier) as Record<string, unknown>;
     for (const [name, value] of Object.entries(commonjs)) {
         assert.equal(esm[name], value, `${specifier} ESM export ${name}`);
     }
 }
-const cjs = require('@derivation-tech/viem-kit');
-const cjsUtils = require('@derivation-tech/viem-kit/utils');
+const cjs = require('@synfutures/viem-kit');
+const cjsUtils = require('@synfutures/viem-kit/utils');
 const failedReceipt = { status: 'reverted', transactionHash: '0x01' };
 assert.throws(() => utils.assertTransactionSuccess(failedReceipt as TransactionReceipt), cjs.TransactionRevertedError);
 assert.throws(() => cjsUtils.assertTransactionSuccess(failedReceipt), TransactionRevertedError);

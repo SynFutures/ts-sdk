@@ -34,10 +34,10 @@ try {
             encoding: 'utf8',
         })
     );
-    const artifact = Object.values(packed).find((entry) => entry.name === '@derivation-tech/viem-kit');
+    const artifact = Object.values(packed).find((entry) => entry.name === '@synfutures/viem-kit');
     if (!artifact || typeof artifact.filename !== 'string')
         throw new Error('npm pack did not return the viem-kit artifact');
-    const packageInstall = join(consumer, 'node_modules', '@derivation-tech', 'viem-kit');
+    const packageInstall = join(consumer, 'node_modules', '@synfutures', 'viem-kit');
     mkdirSync(packageInstall, { recursive: true });
     run('tar', ['-xzf', join(temporary, artifact.filename), '-C', packageInstall, '--strip-components=1'], temporary);
     symlinkSync(viemDir, join(consumer, 'node_modules', 'viem'), 'dir');

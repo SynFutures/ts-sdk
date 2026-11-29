@@ -3,7 +3,7 @@ import {
     type LedgerAccount,
     type LedgerSession,
     type LedgerToAccountOptions,
-} from '@derivation-tech/viem-ledger';
+} from '@synfutures/viem-ledger';
 
 export function openAccount(session: LedgerSession): Promise<LedgerAccount> {
     const options: LedgerToAccountOptions = { session, signerId: 'ledger:0' };

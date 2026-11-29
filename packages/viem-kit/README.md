@@ -4,10 +4,12 @@ Typed contract transactions, receipt diagnostics, address names and token metada
 for viem applications. Applications provide clients and signers and own fee policy,
 permissions and recovery after uncertain transaction outcomes.
 
+When migrating from `@derivation-tech/viem-kit`, change the package name in your dependencies and imports to `@synfutures/viem-kit`. Ledger users should also replace the optional adapter with `@synfutures/viem-ledger`.
+
 ## Installation
 
 ```sh
-pnpm add @derivation-tech/viem-kit viem
+pnpm add @synfutures/viem-kit viem
 ```
 
 Use the documentation shipped with the version you install; consult its release
@@ -19,7 +21,7 @@ Create a kit for a chain and register application-owned metadata. This example
 formats an amount locally; it does not send a transaction or contact an RPC.
 
 ```ts
-import { ChainKit } from '@derivation-tech/viem-kit';
+import { ChainKit } from '@synfutures/viem-kit';
 import { mainnet } from 'viem/chains';
 
 const kit = new ChainKit(mainnet);
@@ -38,13 +40,13 @@ when they share a chain ID.
 
 ## Package entries
 
-| Entry                                 | Contents                                                                           |
-| ------------------------------------- | ---------------------------------------------------------------------------------- |
-| `@derivation-tech/viem-kit`           | ChainKit, parsers, transactions, ERC20/WETH/Multicall and common viem utilities    |
-| `@derivation-tech/viem-kit/utils`     | Transactions, errors, address book and logging                                     |
-| `@derivation-tech/viem-kit/abis`      | WETH and Multicall ABIs                                                            |
-| `@derivation-tech/viem-kit/contracts` | ERC20, WETH and Multicall helpers                                                  |
-| `@derivation-tech/viem-kit/node`      | Environment accounts, address resolution, `ArtifactHelper` and contract deployment |
+| Entry                            | Contents                                                                           |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| `@synfutures/viem-kit`           | ChainKit, parsers, transactions, ERC20/WETH/Multicall and common viem utilities    |
+| `@synfutures/viem-kit/utils`     | Transactions, errors, address book and logging                                     |
+| `@synfutures/viem-kit/abis`      | WETH and Multicall ABIs                                                            |
+| `@synfutures/viem-kit/contracts` | ERC20, WETH and Multicall helpers                                                  |
+| `@synfutures/viem-kit/node`      | Environment accounts, address resolution, `ArtifactHelper` and contract deployment |
 
 Entries support ESM and CommonJS on Node.js 22 or newer. Core entries can be
 bundled for browsers without Node tooling. Deep imports into `dist` or internal

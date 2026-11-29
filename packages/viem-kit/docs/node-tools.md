@@ -2,12 +2,12 @@
 
 [Package overview](../README.md)
 
-Import these APIs from `@derivation-tech/viem-kit/node`. The example below reads a
+Import these APIs from `@synfutures/viem-kit/node`. The example below reads a
 local artifact and broadcasts only when `deployExample` is called; the wallet must
 have an account and chain configured, and the artifact must exist.
 
 ```ts
-import { deployArtifact } from '@derivation-tech/viem-kit/node';
+import { deployArtifact } from '@synfutures/viem-kit/node';
 import type { PublicClient, WalletClient } from 'viem';
 
 export async function deployExample(publicClient: PublicClient, walletClient: WalletClient) {
@@ -27,7 +27,7 @@ export async function deployExample(publicClient: PublicClient, walletClient: Wa
 Setting both forms for a bare name is an error. Each `ChainKit` caches its software accounts.
 `expandSignerIdPattern` expands inclusive ranges before individual account resolution, with a limit of 1,000 results per call. Indices must be decimal integers between 0 and 2147483647; malformed values throw. Bare names stay bare so either mnemonic or private-key credentials can be resolved.
 
-Ledger signers require the optional `@derivation-tech/viem-ledger` peer. Each Ledger
+Ledger signers require the optional `@synfutures/viem-ledger` peer. Each Ledger
 lookup reacquires the device account. Concurrent lookups for the same path on the
 same kit share one request. If a device returns a different address for a bound
 signer ID, the lookup fails. Applications retain their own signer and fork policies.

@@ -1,4 +1,6 @@
-# @derivation-tech/viem-kit
+# @synfutures/viem-kit
+
+Version 1.0.0 continues `@derivation-tech/viem-kit@1.0.0` in the SynFutures namespace. The entries below document that original package. Earlier `@synfutures/viem-kit` releases through 0.0.3 have a separate history.
 
 ## 1.0.0
 

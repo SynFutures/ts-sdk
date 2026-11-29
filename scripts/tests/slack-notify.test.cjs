@@ -22,8 +22,8 @@ function captureNotifications(t) {
 
 test('sends one CI notification listing only the packages published by Changesets', async (t) => {
     const messages = captureNotifications(t);
-    const kit = { name: '@derivation-tech/viem-kit', version: '1.0.0' };
-    const ledger = { name: '@derivation-tech/viem-ledger', version: '1.0.0' };
+    const kit = { name: '@synfutures/viem-kit', version: '1.0.0' };
+    const ledger = { name: '@synfutures/viem-ledger', version: '1.0.0' };
     await main({
         SLACK_WEBHOOK_URL: webhook,
         PUBLISHED_PACKAGES: JSON.stringify([kit, ledger, kit]),

@@ -1,18 +1,27 @@
-# Viem package publisher handoff
+# Releasing the SynFutures viem packages
 
-Both packages keep their registry names, `@derivation-tech/viem-kit` and `@derivation-tech/viem-ledger`. Their source publisher in `derivation-tech/ts-sdk` released version 1.0.0. Importing that source requires no release or new dist-tag.
+PerpV3 depends on an exact version of `@synfutures/viem-kit`. The kit's Node entry can load `@synfutures/viem-ledger` when that optional peer is installed. Consumers upgrading from the Derivation-tech packages should change the scope in their dependency declarations and imports, including subpaths such as `@synfutures/viem-kit/node`. Update direct kit imports and PerpV3 together so they resolve the same runtime classes.
 
-## Before enabling the destination
+## Planned release
 
-1. Set the dedicated Actions secret `VIEM_REGISTRY_CHECK_URL` to the registry operator's verified HTTPS origin. A repository maintainer can start a fresh CI dispatch on the reviewed branch with `mode=registry-access`. The check first reads both 1.0.0 records anonymously and compares their SHA-512 integrities with the released archives. It then uses the destination Actions credential to identify its account and read collaborator permissions for each package. The check sends only GET requests and rejects redirects.
-2. Use a trusted HTTPS endpoint supplied by the registry operator. Record confirmation that the **destination token itself** can publish both packages. A read-only token can still identify an account that has write permission. If the registry lacks the collaborator API, an administrator can confirm the principal, effective token permissions, and both package ACLs, or verify the same permissions with an authorized staging publish. A local registry rehearsal verifies packaging and upload size.
-3. Before switching publishers, disable the source release workflow and wait for every queued or running source release to finish. Recheck both published versions and record the workflow and registry evidence in the handoff. Keep the source available for rollback.
-4. Set the destination repository variable `VIEM_PUBLISH_ENABLED` to `true` only after these checks. An unset or different value keeps both packages frozen. Ordinary Changesets releases can continue when their publish plan contains only existing SynFutures packages. A plan containing a pending viem upload stops before it can publish any part of a coordinated release.
+| Package                   | Team registry latest on 2026-11-29 | Planned version |
+| ------------------------- | ---------------------------------- | --------------- |
+| `@synfutures/viem-kit`    | `0.0.3`                            | `1.0.0`         |
+| `@synfutures/viem-ledger` | `0.0.4`                            | `1.0.0`         |
+| `@synfutures/perpv3-ts`   | `1.0.0`                            | `1.0.1`         |
 
-## First destination release
+The two viem manifests already declare their planned `1.0.0` versions. The PerpV3 changeset increments its published version and its packed manifest pins `@synfutures/viem-kit@1.0.0`. The kit includes the early Node 22 named-export fix. The Ledger adapter supplies the WebSocket declarations needed by strict TypeScript consumers and bundles the patched native HID transport.
 
-The existing 1.0.0 releases are immutable. Both viem package manifests stay at 1.0.0 in the import. The release plan includes a viem-kit patch for named ESM exports on earlier Node.js 22 versions when string code generation is disabled, and a viem-ledger patch for missing WebSocket declarations in strict TypeScript consumers. Changesets also plans a PerpV3 patch to update its exact viem-kit dependency. Run `pnpm run release:dry` to review all three versions before release. Merge the generated version PR when the fix is authorized for a real release. The existing release workflow builds and verifies the workspace, then runs Changesets with the private registry configuration for both scopes. Check the uploaded versions, dist-tags, and clean consumer installs using registry tarballs, including the Ledger bundle and an installation without the optional Ledger peer. Record the destination workflow run and package integrities before archiving the source.
+The former `@derivation-tech` packages have separate release histories. Their original `1.0.0` archives remain the reference for verifying the registry and the imported Ledger bundle.
 
-The optional destination `SLACK_WEBHOOK_URL` and `SLACK_MESSAGE_SUFFIX` configure post-release notification. Changesets supplies the packages actually published. Keep webhook credentials outside package manifests and source control.
+## Registry verification
 
-For rollback, disable destination viem publication and drain its release jobs before re-enabling the source publisher. Reconcile versions and changelogs with the registry first.
+The destination's CI and release workflows use the same HTTPS registry from the Actions secret `TEAM_NPM_REGISTRY_URL`. The release workflow uses `NPM_TOKEN` for scoped access. Keep the endpoint and credential in Actions settings.
+
+A repository maintainer can dispatch the CI workflow with `mode=registry-access` on the release branch under review or on `main`. The check verifies the two original archive hashes before using the credential, then checks the current SynFutures package metadata and collaborator permissions. A missing target version is expected before publication. If the registry does not expose collaborator permissions, ask its operator to confirm the destination credential's effective write grant for both packages. Successful authentication and package reads establish read access.
+
+## Versioning and publishing
+
+1. Review `pnpm run release:dry` for pending version bumps. The normal Changesets workflow opens the version PR. The two viem packages also appear in the publish plan when their manifest versions are absent from the registry.
+2. Review the version PR and the packed artifacts. Run clean installs in separate projects for kit alone, kit with Ledger, and PerpV3. Check the optional adapter, the exact PerpV3 kit dependency, TypeScript declarations, and both CommonJS and ESM entry points.
+3. When the release is approved, merge the version PR. The destination release workflow publishes the planned versions to the team registry. Verify the registry versions, dist-tags, archive SHA-512 values, and clean consumer installs from that registry before retiring the source repository.

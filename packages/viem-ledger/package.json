@@ -1,5 +1,5 @@
 {
-    "name": "@derivation-tech/viem-ledger",
+    "name": "@synfutures/viem-ledger",
     "version": "1.0.0",
     "description": "Ledger helpers for viem accounts",
     "license": "MIT",
@@ -31,7 +31,7 @@
         "attw": "node scripts/verify-consumer.cjs attw",
         "verify:compatibility": "node scripts/verify-compatibility.cjs",
         "verify:consumer": "node scripts/verify-consumer.cjs",
-        "prepublishOnly": "node -e \"if (process.env.VIEM_PUBLISH_ENABLED !== 'true') throw Error('Viem publication is disabled during publisher handoff')\""
+        "prepublishOnly": "pnpm -w exec node scripts/publish-sdk.cjs --check-registry"
     },
     "dependencies": {
         "@ledgerhq/device-management-kit": "1.9.1",

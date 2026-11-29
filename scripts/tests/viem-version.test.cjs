@@ -15,8 +15,8 @@ const { dirname, join, resolve } = require('node:path');
 const { test } = require('node:test');
 
 const workspace = resolve(__dirname, '../..');
-const core = '@derivation-tech/viem-kit';
-const ledger = '@derivation-tech/viem-ledger';
+const core = '@synfutures/viem-kit';
+const ledger = '@synfutures/viem-ledger';
 const packageFiles = [
     'package.json',
     'packages/viem-kit/package.json',

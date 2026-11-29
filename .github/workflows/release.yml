@@ -28,7 +28,7 @@ jobs:
                   cache: pnpm
             - name: Configure private registry
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
               run: node scripts/configure-registry.cjs
             - name: Install Dependencies
               env:
@@ -46,9 +46,6 @@ jobs:
             - name: Verify PerpV3 Package
               run: pnpm -C packages/perpv3-ts run verify:build
             - name: Verify Packed Consumer
-              env:
-                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
             - name: Create Release Pull Request or Publish to npm
               id: changesets
@@ -61,7 +58,7 @@ jobs:
                   PNPM_CONFIG_NPMRC_AUTH_FILE: ${{ runner.temp }}/perpv3-registry.npmrc
                   NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-                  VIEM_PUBLISH_ENABLED: ${{ vars.VIEM_PUBLISH_ENABLED }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
             - name: Notify Slack
               if: success() && steps.changesets.outputs.published == 'true'
               env:

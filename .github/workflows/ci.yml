@@ -44,7 +44,7 @@ jobs:
                   package-manager-cache: false
             - name: Verify package permissions
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.VIEM_REGISTRY_CHECK_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
                   NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: node scripts/publish-sdk.cjs --check-access
 
@@ -73,7 +73,7 @@ jobs:
                   cache: pnpm
             - name: Configure private registry
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
               run: node scripts/configure-registry.cjs
             - name: Install Dependencies
               env:
@@ -103,16 +103,11 @@ jobs:
             - name: Verify PerpV3 Package
               run: pnpm -C packages/perpv3-ts run verify:build
             - name: Verify Packed Consumer
-              env:
-                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
             - name: Devnet Tests
               run: pnpm -C packages/perpv3-ts run test:devnet
             - name: Verify Node 22 Packed Consumer
               env:
-                  NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/perpv3-registry.npmrc
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
                   PERPV3_CONSUMER_NODE: ${{ steps.consumer-runtime.outputs.node }}
               run: node packages/perpv3-ts/scripts/verify-consumer.mjs
 
@@ -145,7 +140,7 @@ jobs:
                   cache: pnpm
             - name: Configure private registry
               env:
-                  NPM_REGISTRY_URL: ${{ secrets.NPM_REGISTRY_URL }}
+                  NPM_REGISTRY_URL: ${{ secrets.TEAM_NPM_REGISTRY_URL }}
               run: node scripts/configure-registry.cjs
             - name: Install workspace dependencies
               env:
@@ -173,7 +168,7 @@ jobs:
                     npm install --prefix "$app" --ignore-scripts --no-audit --no-fund "$app/sdk.tgz" "viem@$version"
                     (cd "$app" && "$CONSUMER_NODE" -e '
                       const { createRequire } = require("node:module");
-                      const name = "@derivation-tech/" + process.argv[1];
+                      const name = "@synfutures/" + process.argv[1];
                       require(name);
                       const fromPackage = createRequire(require.resolve(name));
                       require("node:assert/strict").equal(fromPackage("viem/package.json").version, process.argv[2]);
@@ -184,6 +179,6 @@ jobs:
                   CONSUMER_NODE: ${{ steps.consumer.outputs.node }}
               run: |
                   "$CONSUMER_NODE" packages/viem-kit/scripts/verify-consumer.mjs "$RUNNER_TEMP/viem-kit/node_modules/viem"
-                  ledger="$RUNNER_TEMP/viem-ledger/node_modules/@derivation-tech/viem-ledger"
+                  ledger="$RUNNER_TEMP/viem-ledger/node_modules/@synfutures/viem-ledger"
                   cp -R packages/viem-ledger/tests "$ledger/tests"
                   "$CONSUMER_NODE" --test "$ledger"/tests/*.test.cjs

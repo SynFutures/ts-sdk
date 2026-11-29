@@ -1,4 +1,4 @@
-import { assertTransactionSuccess } from '@derivation-tech/viem-kit';
+import { assertTransactionSuccess } from '@synfutures/viem-kit';
 import { parseUnits } from 'viem';
 import { ratioToWad, sqrtX96ToWad, wadToTick, wmul } from '@synfutures/perpv3-ts/math';
 import { RATIO_BASE } from '@synfutures/perpv3-ts/constants';

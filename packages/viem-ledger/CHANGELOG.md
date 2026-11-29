@@ -1,4 +1,6 @@
-# @derivation-tech/viem-ledger
+# @synfutures/viem-ledger
+
+Version 1.0.0 continues `@derivation-tech/viem-ledger@1.0.0` in the SynFutures namespace. The entries below document that original package. Earlier `@synfutures/viem-ledger` releases through 0.0.4 have a separate history.
 
 ## 1.0.0
 

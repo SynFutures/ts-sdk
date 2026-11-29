@@ -1,5 +1,5 @@
 {
-    "name": "@derivation-tech/viem-kit",
+    "name": "@synfutures/viem-kit",
     "version": "1.0.0",
     "description": "Viem-based web3 kit with address book, contract parsers, and tx handling",
     "license": "MIT",
@@ -136,11 +136,11 @@
         "test:anvil": "jest --config jest.config.cjs --runInBand tests/anvil",
         "typecheck:build": "tsc --ignoreConfig --noEmit --module nodenext --target es2022 --skipLibCheck tsdown.config.mts",
         "verify:checks": "pnpm run verify:types && pnpm run test && pnpm run typecheck:consumer && pnpm run verify:consumer && pnpm run publint && pnpm run attw",
-        "prepublishOnly": "node -e \"if (process.env.VIEM_PUBLISH_ENABLED !== 'true') throw Error('Viem publication is disabled during publisher handoff')\""
+        "prepublishOnly": "pnpm -w exec node scripts/publish-sdk.cjs --check-registry"
     },
     "devDependencies": {
         "@arethetypeswrong/cli": "0.18.5",
-        "@derivation-tech/viem-ledger": "workspace:*",
+        "@synfutures/viem-ledger": "workspace:*",
         "@jest/globals": "catalog:",
         "@types/node": "catalog:",
         "jest": "catalog:",
@@ -154,11 +154,11 @@
         "@swc/jest": "0.2.39"
     },
     "peerDependencies": {
-        "@derivation-tech/viem-ledger": "^1.0.0",
+        "@synfutures/viem-ledger": "^1.0.0",
         "viem": "^2.43.3"
     },
     "peerDependenciesMeta": {
-        "@derivation-tech/viem-ledger": {
+        "@synfutures/viem-ledger": {
             "optional": true
         }
     },
