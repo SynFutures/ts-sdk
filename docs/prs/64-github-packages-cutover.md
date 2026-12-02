@@ -4,7 +4,7 @@
 - PR URL: [PR #64](https://github.com/SynFutures/ts-sdk/pull/64)
 - Branch: `chore/github-packages-cutover`
 - Base: `main` (`8b3a0dff824224769dd37532d953c8c71ea598c4`)
-- Code commit SHA: `9616b4b48584ee5e90d25e869979dc4d743e9e72`
+- Code commit SHAs: `9616b4b48584ee5e90d25e869979dc4d743e9e72` (cutover), `982430eaba9009ea508e6bc3c770870b08c1c603` (`minimumReleaseAgeExclude`)
 - Examined on: `2026-12-02` (`Asia/Shanghai`)
 
 ## Findings and scope
@@ -15,6 +15,7 @@ To retire the legacy private npm registry and the `@derivation-tech` scope acros
 2. **Publisher preflight compatibility (`scripts/publish-sdk.cjs`):** `verifyBaselines()` queried retired `@derivation-tech/viem-kit` and `@derivation-tech/viem-ledger` `1.0.0` tarballs, and `checkAccess()` failed on `/-/package/<pkg>/collaborators` (not exposed by GitHub Packages) and required `/-/whoami` (which can return `401`/`404` for an Actions `GITHUB_TOKEN`). `verifyBaselines()` is removed, `collaborators` is skipped on `npm.pkg.github.com` (and `404`/`405`/`501` treated as unsupported elsewhere), and `401`/`404` on `/-/whoami` on `npm.pkg.github.com` falls back to authenticated package metadata reads.
 3. **GitHub Packages repository linkage:** Five non-private workspace manifests (`airdrop`, `governance-sdk`, `oyster-governance`, `oyster-governance-data-source`, `perpv3-ts`) lacked `"repository"` metadata (`viem-kit` and `viem-ledger` already declare `"repository"` with `"directory"`).
 4. **Legacy code/artifact cleanup & pending changeset:** Removed `@derivation-tech/web3-core` and `@derivation-tech/viem-` checks from `scripts/verify-governance-consumers.cjs` and `packages/perpv3-ts/scripts/verify-consumer.mjs`, deleted untracked stale artifacts (`packages/governance-sdk/tge/`, `packages/governance-sdk/build/`, `packages/perpv3-ts/yarn.lock`), and added `.changeset/ws-advisory-viem-ledger.md` (`patch`) for PR `#63`'s `ws@8.23.0` bundle update in `@synfutures/viem-ledger`.
+5. **First-party package release-age policy:** Initial PR CI ([run 46830646189](https://github.com/SynFutures/ts-sdk/actions/runs/46830646189)) failed `pnpm install --frozen-lockfile` with `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` on `@synfutures/v3-contracts@0.0.2` (published to GitHub Packages at `2026-12-02T06:10:10Z`, within `pnpm@12.6.0`'s 24-hour default cutoff). Added `minimumReleaseAgeExclude: ['@synfutures/*']` in `pnpm-workspace.yaml` so newly seeded or published first-party `@synfutures/*` packages install without a 24-hour delay while keeping the cutoff for third-party dependencies.
 
 ## Registry and publish flow
 
@@ -179,22 +180,39 @@ Five non-private package manifests (`packages/{airdrop,governance-sdk,oyster-gov
 +Bundle ws@8.23.0 to resolve CVE-2026-140009 and update consumer verification override.
 ```
 
+`pnpm-workspace.yaml` excludes first-party `@synfutures/*` packages from `pnpm@12.6.0`'s 24-hour `minimumReleaseAge` gate (`982430eaba`):
+
+```diff
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -36,3 +36,7 @@ allowBuilds:
+
+ # Fail fast when node_modules does not match the lockfile; installs stay an explicit step.
+ verifyDepsBeforeRun: error
++
++# First-party @synfutures packages on GitHub Packages may be consumed within 24h of publish/seed.
++minimumReleaseAgeExclude:
++    - '@synfutures/*'
+```
+
 ## Verification
 
-Validated on code commit `9616b4b48584ee5e90d25e869979dc4d743e9e72` (Node `v24.21.0`, `pnpm@12.6.0`):
+Validated on code commit `982430eaba9009ea508e6bc3c770870b08c1c603` (Node `v24.21.0`, `pnpm@12.6.0`):
 
+- `pnpm config get minimumReleaseAgeExclude --json`: `["@synfutures/*"]`.
 - `pnpm run format:check`: passed (`All matched files use Prettier code style!`).
 - `pnpm run lint` (`oxlint --type-aware --deny-warnings .`): `Found 0 warnings and 0 errors.` across `299` files.
 - `pnpm run test:release`: `35` passed, `0` failed (`registry.test.cjs`, `release.test.cjs`, `slack-notify.test.cjs`, `viem-publisher.test.cjs`, `viem-version.test.cjs`).
 - `./node_modules/.bin/changeset status --since=origin/main`: detected `@synfutures/viem-ledger` (`patch`).
-- GitHub Actions PR checks on [PR #64](https://github.com/SynFutures/ts-sdk/pull/64): updated once checks complete.
+- GitHub Actions PR checks on [PR #64](https://github.com/SynFutures/ts-sdk/pull/64): pending re-run after `982430eaba`.
 
 ## Discussion record
 
 Times are in `Asia/Shanghai` (`UTC+08:00`).
 
-| Time                   | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-02 10:55–12:14 | **Round 1 cutover & cleanup.** Removed `@derivation-tech:registry`, `verifyBaselines()`, and collaborator-endpoint failures for GitHub Packages; added `repository` metadata, `packages: write` in `release.yml`, and cleaned stale remnants.                                                                                                                                                                                                                                   |
-| 2026-12-02 12:14–12:28 | **Round 1 verification.** `@verifier` verified `ts-sdk` lint, format, governance, `viem-kit`, and `viem-ledger` offline checks.                                                                                                                                                                                                                                                                                                                                                 |
-| 2026-12-02 15:05–15:10 | **Gate 2 Pilot cutover & PR #64.** Replayed Round 1 onto `origin/main` (`8b3a0dff`), wired `ci.yml` and `release.yml` to `https://npm.pkg.github.com` (`GH_PACKAGES_READ_TOKEN` / `GITHUB_TOKEN`), added `/-/whoami` `401`/`404` fallback for `GITHUB_TOKEN`, added `.changeset/ws-advisory-viem-ledger.md` for PR `#63`, verified `format:check` / `lint` / `test:release` (`35/35`), committed `9616b4b4`, and opened [PR #64](https://github.com/SynFutures/ts-sdk/pull/64). |
+| Time                   | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-02 10:55–12:14 | **Round 1 cutover & cleanup.** Removed `@derivation-tech:registry`, `verifyBaselines()`, and collaborator-endpoint failures for GitHub Packages; added `repository` metadata, `packages: write` in `release.yml`, and cleaned stale remnants.                                                                                                                                                                                                                                                                          |
+| 2026-12-02 12:14–12:28 | **Round 1 verification.** `@verifier` verified `ts-sdk` lint, format, governance, `viem-kit`, and `viem-ledger` offline checks.                                                                                                                                                                                                                                                                                                                                                                                        |
+| 2026-12-02 15:05–15:11 | **Gate 2 Pilot cutover & PR #64.** Replayed Round 1 onto `origin/main` (`8b3a0dff`), wired `ci.yml` and `release.yml` to `https://npm.pkg.github.com` (`GH_PACKAGES_READ_TOKEN` / `GITHUB_TOKEN`), added `/-/whoami` `401`/`404` fallback for `GITHUB_TOKEN`, added `.changeset/ws-advisory-viem-ledger.md` for PR `#63`, verified `format:check` / `lint` / `test:release` (`35/35`), committed `9616b4b4`, opened [PR #64](https://github.com/SynFutures/ts-sdk/pull/64), and committed initial tracker (`bdc6854`). |
+| 2026-12-02 15:12–15:13 | **CI `minimumReleaseAge` fix.** PR CI run `46830646189` failed `pnpm install --frozen-lockfile` because `@synfutures/v3-contracts@0.0.2` was seeded to GitHub Packages at `2026-12-02T06:10:10Z` (inside `pnpm@12.6.0`'s 24h cutoff). Added `minimumReleaseAgeExclude: ['@synfutures/*']` in `pnpm-workspace.yaml` (`982430eaba`).                                                                                                                                                                                     |
