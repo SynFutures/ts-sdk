@@ -1,6 +1,6 @@
 {
     "name": "@synfutures/viem-ledger",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Ledger helpers for viem accounts",
     "license": "MIT",
     "repository": {
