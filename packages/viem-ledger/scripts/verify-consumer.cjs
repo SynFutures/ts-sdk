@@ -17,11 +17,13 @@ function dependencyVersion(from, parents, name) {
 }
 
 function checkInstall() {
+    // Upstream viem (<=2.58.8) pins an exact ws@8.21.0; scope consumer override to viem>ws only.
     writeFileSync(
         join(consumer, 'package.json'),
         JSON.stringify({
             private: true,
             dependencies: { [name]: 'file:ledger.tgz', viem: require('viem/package.json').version },
+            overrides: { viem: { ws: '^8.23.0' } },
         })
     );
     execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {
