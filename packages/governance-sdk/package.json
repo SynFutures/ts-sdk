@@ -2,6 +2,10 @@
     "name": "@synfutures/governance-sdk",
     "version": "1.0.0",
     "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/SynFutures/ts-sdk.git"
+    },
     "description": "Viem clients for SynFutures governance and TGE",
     "main": "./dist/index.cjs",
     "module": "./dist/index.mjs",

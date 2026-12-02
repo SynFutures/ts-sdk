@@ -20,36 +20,34 @@ function configure(t, registry) {
 }
 
 for (const registry of ['https://registry.example.invalid', 'https://registry.example.invalid/repository/npm/']) {
-    test(`registry config preserves both scopes and deferred authentication: ${registry}`, (t) => {
+    test(`registry config preserves @synfutures scope and deferred authentication: ${registry}`, (t) => {
         const { result, file } = configure(t, registry);
         assert.equal(result.status, 0, result.stderr);
         const normalized = registry.endsWith('/') ? registry : `${registry}/`;
         const authPath = normalized.slice('https:'.length);
         assert.equal(
             readFileSync(file, 'utf8'),
-            `@synfutures:registry=${normalized}\n@derivation-tech:registry=${normalized}\n${authPath}:_authToken=\${NODE_AUTH_TOKEN}\n`
+            `@synfutures:registry=${normalized}\n${authPath}:_authToken=\${NODE_AUTH_TOKEN}\n`
         );
         assert.equal(statSync(file).mode & 0o777, 0o600);
         assert.equal(result.stdout, '');
         // Use the same step-local config as the frozen install; query only public test values.
         for (const client of ['pnpm', 'npm']) {
-            for (const scope of ['@synfutures', '@derivation-tech']) {
-                const config = spawnSync(client, ['config', 'get', scope + ':registry'], {
-                    cwd: dirname(file),
-                    env: {
-                        PATH: process.env.PATH,
-                        XDG_CONFIG_HOME: dirname(file),
-                        PNPM_CONFIG_NPMRC_AUTH_FILE: file,
-                        NPM_CONFIG_USERCONFIG: file,
-                        NODE_AUTH_TOKEN: '',
-                    },
-                    encoding: 'utf8',
-                    timeout: 10_000,
-                });
-                assert.ifError(config.error);
-                assert.equal(config.status, 0, config.stderr);
-                assert.equal(config.stdout.trim(), normalized, client + ' ' + scope + ' routing');
-            }
+            const config = spawnSync(client, ['config', 'get', '@synfutures:registry'], {
+                cwd: dirname(file),
+                env: {
+                    PATH: process.env.PATH,
+                    XDG_CONFIG_HOME: dirname(file),
+                    PNPM_CONFIG_NPMRC_AUTH_FILE: file,
+                    NPM_CONFIG_USERCONFIG: file,
+                    NODE_AUTH_TOKEN: '',
+                },
+                encoding: 'utf8',
+                timeout: 10_000,
+            });
+            assert.ifError(config.error);
+            assert.equal(config.status, 0, config.stderr);
+            assert.equal(config.stdout.trim(), normalized, client + ' @synfutures routing');
         }
     });
 }

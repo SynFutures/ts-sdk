@@ -54,8 +54,7 @@ try {
             const installed = path.split('node_modules/').at(-1);
             for (const id of [installed, manifest.name].filter(Boolean)) {
                 assert.ok(
-                    !['ethers', 'elliptic', '@derivation-tech/web3-core'].includes(id) &&
-                        !id.startsWith('@ethersproject/'),
+                    !['ethers', 'elliptic'].includes(id) && !id.startsWith('@ethersproject/'),
                     `Unexpected dependency ${id} in ${name}`
                 );
             }

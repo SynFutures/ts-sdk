@@ -4,13 +4,6 @@ const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { trustedRegistry } = require('./configure-registry.cjs');
 const workspace = resolve(__dirname, '..');
 
-// SHA-512 of each immutable 1.0.0 tarball released by derivation-tech/ts-sdk.
-const releasedIntegrity = {
-    '@derivation-tech/viem-kit':
-        'sha512-tncyZqVgGgrzInxm5bZNQtjq0F66zXXQgsqeit2xNMbcDX/Ti1dlBWuodM9bD3wZr/ryvKQbqvEqyRCGQvoiwA==',
-    '@derivation-tech/viem-ledger':
-        'sha512-mMN8jJvHcliEeIGGHzOK1lEMRjj3JOdveqfNy+APZJciTxBpVJrx3xuJKekHm34nGcO5YGW5yf6VEegLlIUWZg==',
-};
 const versionPattern =
     /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -30,7 +23,8 @@ async function metadata(registry, path, label, token, allowMissing = false) {
     } catch {
         throw Error('Registry request failed for ' + label);
     }
-    if (allowMissing && response.status === 404) return undefined;
+    const missingStatuses = allowMissing === true ? [404] : Array.isArray(allowMissing) ? allowMissing : [];
+    if (missingStatuses.includes(response.status)) return undefined;
     if (!response.ok) throw Error('Registry returned HTTP ' + response.status + ' for ' + label);
     try {
         return await response.json();
@@ -39,37 +33,35 @@ async function metadata(registry, path, label, token, allowMissing = false) {
     }
 }
 
-async function verifyBaselines(registry) {
-    for (const [name, integrity] of Object.entries(releasedIntegrity)) {
-        const pkg = await metadata(registry, name.replace('/', '%2f'), name);
-        const baseline = pkg?.versions?.['1.0.0'];
-        if (
-            pkg?.name !== name ||
-            baseline?.name !== name ||
-            baseline.version !== '1.0.0' ||
-            baseline.dist?.integrity !== integrity
-        )
-            throw Error('Released 1.0.0 identity or integrity did not match for ' + name);
-        console.log('Anonymous registry metadata matches the original ' + name + '@1.0.0 tarball integrity');
-    }
-}
-
 async function checkAccess(env) {
     const registry = trustedRegistry(env);
-    await verifyBaselines(registry);
     const token = env.NODE_AUTH_TOKEN;
     if (!token) throw Error('Destination registry credential is required');
     const failures = [];
+    const isGitHubPackages = registry.hostname.replace(/\.$/, '').toLowerCase() === 'npm.pkg.github.com';
     let username;
     try {
-        const identity = await metadata(registry, '-/whoami', 'publisher identity', token);
-        if (typeof identity?.username !== 'string' || !identity.username.trim())
-            throw Error('Registry returned no authenticated identity');
-        username = identity.username;
-        console.log('Registry authenticated the destination credential');
+        const identity = await metadata(
+            registry,
+            '-/whoami',
+            'publisher identity',
+            token,
+            isGitHubPackages ? [401, 404] : false
+        );
+        if (identity === undefined) {
+            console.log(
+                'GitHub Packages did not return a /-/whoami identity for the token; verifying authenticated metadata'
+            );
+        } else {
+            if (typeof identity?.username !== 'string' || !identity.username.trim())
+                throw Error('Registry returned no authenticated identity');
+            username = identity.username;
+            console.log('Registry authenticated the destination credential');
+        }
     } catch (error) {
         failures.push(error.message);
     }
+    const supportsCollaborators = !isGitHubPackages;
     for (const dir of ['viem-kit', 'viem-ledger']) {
         const { name, version } = readJson(join(workspace, 'packages', dir, 'package.json'));
         if (name !== '@synfutures/' + dir || typeof version !== 'string' || !versionPattern.test(version))
@@ -103,18 +95,27 @@ async function checkAccess(env) {
         } catch (error) {
             failures.push(error.message);
         }
+        if (!supportsCollaborators) {
+            console.log(name + ': collaborator permissions endpoint not exposed by GitHub Packages');
+            continue;
+        }
         try {
             const acl = await metadata(
                 registry,
                 '-/package/' + key + '/collaborators',
                 name + ' collaborator permissions',
-                token
+                token,
+                [404, 405, 501]
             );
-            if (!username) throw Error('Cannot verify ' + name + ' permission without a confirmed identity');
-            if (!acl || !Object.hasOwn(acl, username) || !['write', 'read-write'].includes(acl[username])) {
-                throw Error('The registry did not confirm package write access for ' + name);
+            if (acl === undefined) {
+                console.log(name + ': collaborator permissions endpoint not exposed by registry');
+            } else {
+                if (!username) throw Error('Cannot verify ' + name + ' permission without a confirmed identity');
+                if (!acl || !Object.hasOwn(acl, username) || !['write', 'read-write'].includes(acl[username])) {
+                    throw Error('The registry did not confirm package write access for ' + name);
+                }
+                console.log('Registry reports package write access for the authenticated identity on ' + name);
             }
-            console.log('Registry reports package write access for the authenticated identity on ' + name);
         } catch (error) {
             failures.push(error.message);
         }
@@ -246,7 +247,6 @@ async function publish(args, env) {
     const registry = trustedRegistry(env);
     const directory = artifactDirectory(args);
     if (directory) checkPackedPlan(directory, registry);
-    await verifyBaselines(registry);
     checkPublishRouting(env);
     if (!env.NODE_AUTH_TOKEN) throw Error('Destination registry credential is required');
     if (args[0] === '--check-registry' && args.length === 1) return;

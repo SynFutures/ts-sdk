@@ -3,6 +3,10 @@
     "version": "1.0.0",
     "author": "SynFutures",
     "license": "MIT",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/SynFutures/ts-sdk.git"
+    },
     "description": "Viem client and calculations for Oyster governance",
     "main": "./dist/index.cjs",
     "module": "./dist/index.mjs",
