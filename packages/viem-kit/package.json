@@ -154,7 +154,7 @@
         "@swc/jest": "0.2.39"
     },
     "peerDependencies": {
-        "@synfutures/viem-ledger": "^1.0.0",
+        "@synfutures/viem-ledger": "^1.0.1",
         "viem": "^2.43.3"
     },
     "peerDependenciesMeta": {

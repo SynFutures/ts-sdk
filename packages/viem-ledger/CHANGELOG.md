@@ -2,6 +2,12 @@
 
 Version 1.0.0 continues `@derivation-tech/viem-ledger@1.0.0` in the SynFutures namespace. The entries below document that original package. Earlier `@synfutures/viem-ledger` releases through 0.0.4 have a separate history.
 
+## 1.0.1
+
+### Patch Changes
+
+- 9616b4b: Bundle ws@8.23.0 to resolve CVE-2026-140009 and update consumer verification override.
+
 ## 1.0.0
 
 ### Major Changes
