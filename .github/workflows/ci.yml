@@ -23,7 +23,7 @@ jobs:
         if: >-
             github.event_name == 'workflow_dispatch' && inputs.mode == 'registry-access' &&
             github.repository == 'SynFutures/ts-sdk' && github.run_attempt == '1' &&
-            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integrate/derivation-viem-packages')
+            startsWith(github.ref, 'refs/heads/')
         runs-on: ubuntu-latest
         permissions:
             contents: read
