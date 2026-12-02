@@ -37,7 +37,16 @@ try {
         console.log('Verifying @synfutures/' + name);
         mkdirSync(app);
         execFileSync('pnpm', ['pack', '--out', tarball], { cwd: pkg, stdio: 'inherit' });
-        writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'consumer', version: '1.0.0', private: true }));
+        // Upstream viem (<=2.58.8) pins an exact ws@8.21.0; scope consumer override to viem>ws only.
+        writeFileSync(
+            join(app, 'package.json'),
+            JSON.stringify({
+                name: 'consumer',
+                version: '1.0.0',
+                private: true,
+                overrides: { viem: { ws: '^8.23.0' } },
+            })
+        );
         const run = (bin, args) => execFileSync(bin, args, { cwd: app, stdio: 'inherit' });
         run('npm', ['install', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund', tarball]);
         const lock = JSON.parse(readFileSync(join(app, 'package-lock.json'), 'utf8'));
