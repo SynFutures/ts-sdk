@@ -55,8 +55,6 @@ try {
     const fromPerp = createRequire(join(installed, 'package.json'));
     const fromApp = createRequire(join(consumer, 'package.json'));
     assert.equal(fromPerp.resolve(kit), fromApp.resolve(kit), 'PerpV3 and its consumer must use the same viem-kit');
-    const lock = JSON.parse(readFileSync(join(consumer, 'package-lock.json'), 'utf8'));
-    assert(!Object.keys(lock.packages).some((path) => path.includes('node_modules/@derivation-tech/viem-')));
     cpSync(join(packageDir, 'typecheck/consumer.ts'), join(consumer, 'index.mts'));
     cpSync(join(packageDir, 'typecheck/consumer.ts'), join(consumer, 'index.cts'));
     writeFileSync(

@@ -36,3 +36,7 @@ allowBuilds:
 
 # Fail fast when node_modules does not match the lockfile; installs stay an explicit step.
 verifyDepsBeforeRun: error
+
+# First-party @synfutures packages on GitHub Packages may be consumed within 24h of publish/seed.
+minimumReleaseAgeExclude:
+    - '@synfutures/*'

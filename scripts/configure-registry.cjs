@@ -27,7 +27,7 @@ if (require.main === module) {
     const registry = trustedRegistry(process.env);
     if (!process.env.RUNNER_TEMP) throw new Error('RUNNER_TEMP must be set');
     // Never put a live token in this file. The token is resolved only in authenticated steps.
-    const content = `@synfutures:registry=${registry.href}\n@derivation-tech:registry=${registry.href}\n//${registry.host}${registry.pathname}:_authToken=\${NODE_AUTH_TOKEN}\n`;
+    const content = `@synfutures:registry=${registry.href}\n//${registry.host}${registry.pathname}:_authToken=\${NODE_AUTH_TOKEN}\n`;
     writeFileSync(join(process.env.RUNNER_TEMP, 'perpv3-registry.npmrc'), content, { mode: 0o600 });
 }
 

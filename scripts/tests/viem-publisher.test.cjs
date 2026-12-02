@@ -6,37 +6,13 @@ const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 const { artifactDirectory, checkAccess, checkPackedPlan, checkPublishRouting } = require('../publish-sdk.cjs');
 
-const kit = '@derivation-tech/viem-kit';
-const ledger = '@derivation-tech/viem-ledger';
 const registry = 'https://example.invalid/repository/npm/';
+const githubRegistry = 'https://npm.pkg.github.com/';
 const credentials = { NPM_REGISTRY_URL: registry, NODE_AUTH_TOKEN: 'fixture' };
 
-const sourceIntegrity = {
-    [kit]: 'sha512-tncyZqVgGgrzInxm5bZNQtjq0F66zXXQgsqeit2xNMbcDX/Ti1dlBWuodM9bD3wZr/ryvKQbqvEqyRCGQvoiwA==',
-    [ledger]: 'sha512-mMN8jJvHcliEeIGGHzOK1lEMRjj3JOdveqfNy+APZJciTxBpVJrx3xuJKekHm34nGcO5YGW5yf6VEegLlIUWZg==',
-};
-
-function registryFixture(t) {
+function registryFixture(t, baseRegistry = registry) {
     const records = new Map();
-    const anonymous = [];
     const authenticated = [];
-    for (const name of [kit, ledger]) {
-        const key = name.replace('/', '%2f');
-        anonymous.push(key);
-        records.set(key, {
-            name,
-            versions: {
-                '1.0.0': {
-                    name,
-                    version: '1.0.0',
-                    dist: {
-                        integrity: sourceIntegrity[name],
-                        tarball: 'http://untrusted.invalid/never-request-this.tgz',
-                    },
-                },
-            },
-        });
-    }
     for (const dir of ['viem-kit', 'viem-ledger']) {
         const manifest = require('../../packages/' + dir + '/package.json');
         const name = '@synfutures/' + dir;
@@ -57,7 +33,7 @@ function registryFixture(t) {
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (url, options) => {
         requests.push({ url: url.href, options });
-        const response = records.get(url.href.slice(registry.length));
+        const response = records.get(url.href.slice(baseRegistry.length));
         if (response instanceof Error) throw response;
         if (response instanceof Response) return response.clone();
         return Response.json(response);
@@ -65,19 +41,16 @@ function registryFixture(t) {
     function checkRequests(paths) {
         assert.deepEqual(
             requests.map(({ url }) => url),
-            paths.map((path) => registry + path)
+            paths.map((path) => baseRegistry + path)
         );
-        for (const [index, { options }] of requests.entries()) {
+        for (const { options } of requests) {
             assert.equal(options.method, 'GET');
             assert.equal(options.redirect, 'error');
             assert.equal(options.credentials, 'omit');
-            assert.equal(
-                options.headers.authorization,
-                authenticated.includes(paths[index]) ? 'Bearer fixture' : undefined
-            );
+            assert.equal(options.headers.authorization, 'Bearer fixture');
         }
     }
-    return { records, anonymous, authenticated, checkRequests };
+    return { records, authenticated, checkRequests };
 }
 
 test('manual publisher preflight rejects insecure transports before making any request', async (t) => {
@@ -99,57 +72,68 @@ test('manual publisher preflight rejects insecure transports before making any r
     assert.equal(request.mock.callCount(), 0);
 });
 
-test('both immutable anonymous registry records precede authenticated same-origin GET requests', async (t) => {
-    const { anonymous, authenticated, checkRequests } = registryFixture(t);
-    await checkAccess(credentials);
-    checkRequests([...anonymous, ...authenticated]);
+test('missing credentials are rejected before making any request', async (t) => {
+    const request = t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected request'));
+    await assert.rejects(checkAccess({ NPM_REGISTRY_URL: registry }), /credential is required/);
+    assert.equal(request.mock.callCount(), 0);
 });
 
-for (const name of [kit, ledger]) {
-    test('a mismatched baseline for ' + name + ' prevents credential access', async (t) => {
-        const { records, anonymous, checkRequests } = registryFixture(t);
-        const path = name.replace('/', '%2f');
-        records.get(path).versions['1.0.0'].dist.integrity = 'sha512-unrelated';
-        const env = {
-            NPM_REGISTRY_URL: registry,
-            get NODE_AUTH_TOKEN() {
-                throw Error('read the credential before authenticating the registry');
-            },
-        };
-        await assert.rejects(checkAccess(env), /identity or integrity did not match/);
-        checkRequests(anonymous.slice(0, anonymous.indexOf(path) + 1));
+test('authenticated same-origin GET requests verify identity, metadata, and collaborator permissions', async (t) => {
+    const { authenticated, checkRequests } = registryFixture(t);
+    await checkAccess(credentials);
+    checkRequests(authenticated);
+});
+
+test('GitHub Packages checkAccess verifies identity and metadata without querying collaborators', async (t) => {
+    const { records, authenticated, checkRequests } = registryFixture(t, githubRegistry);
+    records.set(authenticated[3], new Response('', { status: 404 }));
+    await checkAccess({ NPM_REGISTRY_URL: githubRegistry, NODE_AUTH_TOKEN: 'fixture' });
+    checkRequests([authenticated[0], authenticated[1], authenticated[3]]);
+});
+
+for (const status of [401, 404]) {
+    test(`GitHub Packages checkAccess falls back gracefully when /-/whoami returns ${status}`, async (t) => {
+        const { records, authenticated, checkRequests } = registryFixture(t, githubRegistry);
+        records.set('-/whoami', new Response('', { status }));
+        await checkAccess({ NPM_REGISTRY_URL: githubRegistry, NODE_AUTH_TOKEN: 'fixture' });
+        checkRequests([authenticated[0], authenticated[1], authenticated[3]]);
     });
 }
 
-test('a baseline redirect stops the probe without disclosing its location or authenticating', async (t) => {
-    const { records, anonymous, checkRequests } = registryFixture(t);
-    records.set(anonymous[0], new Error('A simulated redirect to a sensitive URL'));
-    await assert.rejects(checkAccess(credentials), { message: 'Registry request failed for ' + kit });
-    checkRequests(anonymous.slice(0, 1));
+test('GitHub Packages checkAccess still fails when package metadata rejects authentication', async (t) => {
+    const { records, authenticated, checkRequests } = registryFixture(t, githubRegistry);
+    records.set('-/whoami', new Response('', { status: 401 }));
+    records.set(authenticated[1], new Response('', { status: 401 }));
+    await assert.rejects(checkAccess({ NPM_REGISTRY_URL: githubRegistry, NODE_AUTH_TOKEN: 'fixture' }), {
+        message: 'Registry returned HTTP 401 for @synfutures/viem-kit',
+    });
+    checkRequests([authenticated[0], authenticated[1], authenticated[3]]);
 });
 
-test('missing credentials are reported only after anonymous verification', async (t) => {
-    const { anonymous, checkRequests } = registryFixture(t);
-    await assert.rejects(checkAccess({ NPM_REGISTRY_URL: registry }), /credential is required/);
-    checkRequests(anonymous);
+test('registries that do not expose collaborator permissions (404/405/501) do not fail checkAccess', async (t) => {
+    const { records, authenticated, checkRequests } = registryFixture(t);
+    records.set(authenticated[2], new Response('', { status: 404 }));
+    records.set(authenticated[4], new Response('', { status: 501 }));
+    await checkAccess(credentials);
+    checkRequests(authenticated);
 });
 
-test('both ACL outcomes are checked when one denies access or the API is unavailable', async (t) => {
-    const { records, anonymous, authenticated, checkRequests } = registryFixture(t);
-    records.set(authenticated[2], new Response('sensitive server error body', { status: 404 }));
+test('both ACL outcomes are checked when one denies access or the API errors', async (t) => {
+    const { records, authenticated, checkRequests } = registryFixture(t);
+    records.set(authenticated[2], new Response('sensitive server error body', { status: 500 }));
     records.set(authenticated[4], { publisher: 'read-only' });
     await assert.rejects(checkAccess(credentials), {
         message:
-            'Registry returned HTTP 404 for ' +
+            'Registry returned HTTP 500 for ' +
             '@synfutures/viem-kit' +
             ' collaborator permissions\nThe registry did not confirm package write access for ' +
             '@synfutures/viem-ledger',
     });
-    checkRequests([...anonymous, ...authenticated]);
+    checkRequests(authenticated);
 });
 
-test('unavailable identity and registries without package ACL support report all three outcomes', async (t) => {
-    const { records, anonymous, authenticated, checkRequests } = registryFixture(t);
+test('unavailable identity and invalid ACL metadata report all three outcomes', async (t) => {
+    const { records, authenticated, checkRequests } = registryFixture(t);
     records.set('-/whoami', new Response('sensitive server error body', { status: 403 }));
     records.set(authenticated[2], new Response('not JSON', { status: 200 }));
     records.set(authenticated[4], { publisher: 'read-write' });
@@ -161,7 +145,7 @@ test('unavailable identity and registries without package ACL support report all
             '@synfutures/viem-ledger' +
             ' permission without a confirmed identity',
     });
-    checkRequests([...anonymous, ...authenticated]);
+    checkRequests(authenticated);
 });
 
 test('target state distinguishes a missing package, missing version and an already released version', async (t) => {
