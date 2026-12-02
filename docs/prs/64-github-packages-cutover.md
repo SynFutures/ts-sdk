@@ -4,7 +4,7 @@
 - PR URL: [PR #64](https://github.com/SynFutures/ts-sdk/pull/64)
 - Branch: `chore/github-packages-cutover`
 - Base: `main` (`8b3a0dff824224769dd37532d953c8c71ea598c4`)
-- Code commit SHAs: `9616b4b48584ee5e90d25e869979dc4d743e9e72` (cutover), `982430eaba9009ea508e6bc3c770870b08c1c603` (`minimumReleaseAgeExclude`)
+- Code commit SHAs: `9616b4b48584ee5e90d25e869979dc4d743e9e72` (cutover), `982430eaba9009ea508e6bc3c770870b08c1c603` (`minimumReleaseAgeExclude`), `11f3fe5369d2d2488fd702afc770608bd3a127ea` (`registry-access` ref guard)
 - Examined on: `2026-12-02` (`Asia/Shanghai`)
 
 ## Findings and scope
@@ -20,28 +20,36 @@ To retire the legacy private npm registry and the `@derivation-tech` scope acros
 ## Registry and publish flow
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 24, 'rankSpacing': 36}}}%%
+%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 20, 'rankSpacing': 28}}}%%
 flowchart LR
-    CFG["Changed: configure-registry.cjs\n@synfutures:registry=npm.pkg.github.com\n(Removed: @derivation-tech:registry)"]
-    CI["Changed: ci.yml / release.yml install\nGH_PACKAGES_READ_TOKEN\npnpm install --frozen-lockfile"]
-    ACC["Changed: checkAccess()\nnpm.pkg.github.com:\nwhoami 401/404 -> metadata fallback\n(Removed: verifyBaselines & GHP ACL)"]
-    PUB["Changed: release.yml publish\nGITHUB_TOKEN (packages: write)\n+ package.json repository\n+ viem-ledger patch changeset"]
-    CFG -->|"scope .npmrc"| CI
-    CFG -->|"scope .npmrc"| PUB
-    ACC -->|"workflow_dispatch\nregistry-access"| PUB
-    classDef changed fill:#fff4e5,stroke:#d97706,color:#111827,font-size:10px
-    class CFG,CI,ACC,PUB changed
+    classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef newNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
+
+    CFG["configure-registry.cjs\n@synfutures only"]:::chgNode
+    CI["ci.yml / release.yml\nGH_PACKAGES_READ_TOKEN\npnpm install"]:::chgNode
+    ACC["checkAccess()\nwhoami fallback\nno GHP ACL"]:::chgNode
+    PUB["release.yml publish\nGITHUB_TOKEN\n+ repository URL"]:::newNode
+
+    CFG -->|"npmrc"| CI
+    CFG -->|"npmrc"| PUB
+    ACC -->|"dispatch\naccess"| PUB
+
     linkStyle default font-size:10px
 ```
 
 ## Implemented changes
 
-`.github/workflows/ci.yml` and `.github/workflows/release.yml` switch registry routing to `https://npm.pkg.github.com`, use `GH_PACKAGES_READ_TOKEN` for `pnpm install --frozen-lockfile`, and grant `packages: write` with `GITHUB_TOKEN` for `registry-access` and `changesets/action`:
+`.github/workflows/ci.yml` and `.github/workflows/release.yml` switch registry routing to `https://npm.pkg.github.com`, use `GH_PACKAGES_READ_TOKEN` for `pnpm install --frozen-lockfile`, grant `packages: write` with `GITHUB_TOKEN` for `registry-access` and `changesets/action`, and allow `registry-access` dispatch on any branch head (`startsWith(github.ref, 'refs/heads/')`, removing the retired `integrate/derivation-viem-packages` branch guard):
 
 ```diff
 --- a/.github/workflows/ci.yml
 +++ b/.github/workflows/ci.yml
-@@ -27,6 +27,7 @@ jobs:
+@@ -23,10 +23,11 @@ jobs:
+         if: >-
+             github.event_name == 'workflow_dispatch' && inputs.mode == 'registry-access' &&
+             github.repository == 'SynFutures/ts-sdk' && github.run_attempt == '1' &&
+-            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/integrate/derivation-viem-packages')
++            startsWith(github.ref, 'refs/heads/')
          runs-on: ubuntu-latest
          permissions:
              contents: read
@@ -197,22 +205,23 @@ Five non-private package manifests (`packages/{airdrop,governance-sdk,oyster-gov
 
 ## Verification
 
-Validated on code commit `982430eaba9009ea508e6bc3c770870b08c1c603` (Node `v24.21.0`, `pnpm@12.6.0`):
+Validated on code commit `11f3fe5369d2d2488fd702afc770608bd3a127ea` (Node `v24.21.0`, `pnpm@12.6.0`):
 
 - `pnpm config get minimumReleaseAgeExclude --json`: `["@synfutures/*"]`.
 - `pnpm run format:check`: passed (`All matched files use Prettier code style!`).
 - `pnpm run lint` (`oxlint --type-aware --deny-warnings .`): `Found 0 warnings and 0 errors.` across `299` files.
 - `pnpm run test:release`: `35` passed, `0` failed (`registry.test.cjs`, `release.test.cjs`, `slack-notify.test.cjs`, `viem-publisher.test.cjs`, `viem-version.test.cjs`).
 - `./node_modules/.bin/changeset status --since=origin/main`: detected `@synfutures/viem-ledger` (`patch`).
-- GitHub Actions PR checks on [PR #64](https://github.com/SynFutures/ts-sdk/pull/64): pending re-run after `982430eaba`.
+- GitHub Actions PR CI ([run 46831063451](https://github.com/SynFutures/ts-sdk/actions/runs/46831063451) on `30ab295f`): 6/6 PR jobs `SUCCESS` (`CI/Lint & Test` and 5x `CI/Viem consumers` matrix). Re-run of PR `CI` and dispatched `Check registry publishing access` (`workflow_dispatch` `mode=registry-access`) run after `11f3fe53` are tracked on [PR #64](https://github.com/SynFutures/ts-sdk/pull/64).
 
 ## Discussion record
 
 Times are in `Asia/Shanghai` (`UTC+08:00`).
 
-| Time                   | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-12-02 10:55–12:14 | **Round 1 cutover & cleanup.** Removed `@derivation-tech:registry`, `verifyBaselines()`, and collaborator-endpoint failures for GitHub Packages; added `repository` metadata, `packages: write` in `release.yml`, and cleaned stale remnants.                                                                                                                                                                                                                                                                          |
-| 2026-12-02 12:14–12:28 | **Round 1 verification.** `@verifier` verified `ts-sdk` lint, format, governance, `viem-kit`, and `viem-ledger` offline checks.                                                                                                                                                                                                                                                                                                                                                                                        |
-| 2026-12-02 15:05–15:11 | **Gate 2 Pilot cutover & PR #64.** Replayed Round 1 onto `origin/main` (`8b3a0dff`), wired `ci.yml` and `release.yml` to `https://npm.pkg.github.com` (`GH_PACKAGES_READ_TOKEN` / `GITHUB_TOKEN`), added `/-/whoami` `401`/`404` fallback for `GITHUB_TOKEN`, added `.changeset/ws-advisory-viem-ledger.md` for PR `#63`, verified `format:check` / `lint` / `test:release` (`35/35`), committed `9616b4b4`, opened [PR #64](https://github.com/SynFutures/ts-sdk/pull/64), and committed initial tracker (`bdc6854`). |
-| 2026-12-02 15:12–15:13 | **CI `minimumReleaseAge` fix.** PR CI run `46830646189` failed `pnpm install --frozen-lockfile` because `@synfutures/v3-contracts@0.0.2` was seeded to GitHub Packages at `2026-12-02T06:10:10Z` (inside `pnpm@12.6.0`'s 24h cutoff). Added `minimumReleaseAgeExclude: ['@synfutures/*']` in `pnpm-workspace.yaml` (`982430eaba`).                                                                                                                                                                                     |
+| Time                   | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-02 10:55–12:14 | **Round 1 cutover & cleanup.** Removed `@derivation-tech:registry`, `verifyBaselines()`, and collaborator-endpoint failures for GitHub Packages; added `repository` metadata, `packages: write` in `release.yml`, and cleaned stale remnants.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 2026-12-02 12:14–12:28 | **Round 1 verification.** `@verifier` verified `ts-sdk` lint, format, governance, `viem-kit`, and `viem-ledger` offline checks.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 2026-12-02 15:05–15:11 | **Gate 2 Pilot cutover & PR #64.** Replayed Round 1 onto `origin/main` (`8b3a0dff`), wired `ci.yml` and `release.yml` to `https://npm.pkg.github.com` (`GH_PACKAGES_READ_TOKEN` / `GITHUB_TOKEN`), added `/-/whoami` `401`/`404` fallback for `GITHUB_TOKEN`, added `.changeset/ws-advisory-viem-ledger.md` for PR `#63`, verified `format:check` / `lint` / `test:release` (`35/35`), committed `9616b4b4`, opened [PR #64](https://github.com/SynFutures/ts-sdk/pull/64), and committed initial tracker (`bdc6854`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 2026-12-02 15:12–15:17 | **CI `minimumReleaseAge` fix & green PR checks.** PR CI run `46830646189` failed `pnpm install --frozen-lockfile` because `@synfutures/v3-contracts@0.0.2` was seeded to GitHub Packages at `2026-12-02T06:10:10Z` (inside `pnpm@12.6.0`'s 24h cutoff). Added `minimumReleaseAgeExclude: ['@synfutures/*']` in `pnpm-workspace.yaml` (`982430eaba`), updated tracker (`30ab295f`), and confirmed 6/6 PR checks `SUCCESS` ([run 46831063451](https://github.com/SynFutures/ts-sdk/actions/runs/46831063451)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| 2026-12-02 15:23–15:45 | **Mermaid contrast fix & Cursor `15:30` Slack review response.** Updated Mermaid diagram to `<= 4` ranks with explicit `color:#0f172a,stroke-width:1.5px,font-size:11px` for dark/light contrast. Addressing Cursor's review: (a) `@synfutures/perpv3-ts@0.2.8` and `@synfutures/governance-sdk@0.0.6` were already seeded to GitHub Packages in Stage 1 (`seed-github-packages.sh`) with `SynFutures/ts-sdk` Actions `Write` access configured; (b) replaced stale `integrate/derivation-viem-packages` ref guard in `ci.yml` (`registry-access`) with `startsWith(github.ref, 'refs/heads/')` (`11f3fe53`) and dispatched `workflow_dispatch` `mode=registry-access` (noting `npm.pkg.github.com` has no dry-run write ACL endpoint); and (c) merging `#64` opens the Changesets `"Version Packages"` PR (`@synfutures/viem-ledger@1.0.1`), whose merge publishes `viem-ledger@1.0.1` plus current `main` versions (`perpv3-ts@1.0.1`, `governance-sdk@1.0.0`, `airdrop@1.0.0`, `oyster-governance*`), unblocking Stage 3 dapp upgrades. |
