@@ -14,6 +14,7 @@ import {
     wmulInt,
     wmulUp,
     tickToSqrtX96,
+    tickToDisplayWad,
     tickToWad,
     sqrtX96ToTick,
 } from '../../math';
@@ -280,7 +281,8 @@ describe('math.ts', () => {
         test('getWadAtTick with specific tick', () => {
             const tick = -12345;
             const priceWad = tickToWad(tick);
-            expect(priceWad).toBe(290998176220237461n);
+            expect(priceWad).toBe(290998176220237460n);
+            expect(tickToDisplayWad(tick)).toBe(290998176220237461n);
         });
 
         test('getTickAtSqrtRatio round-trip', () => {
@@ -374,11 +376,11 @@ describe('math.ts', () => {
         });
 
         test('alignLimitOrderTargetPrice with specific values', () => {
-            const price = tickToWad(345);
+            const price = tickToDisplayWad(345);
             const instrumentSetting = createMockInstrumentSetting();
             const result = instrumentSetting.alignLimitOrderTargetPrice(price);
             expect(result.alignedTick).toBe(345);
-            expect(result.alignedPrice).toBe(1035100242945683024n);
+            expect(result.alignedPrice).toBe(1035100242945683023n);
         });
 
         test('wad/sqrt conversions with specific values', () => {
@@ -390,7 +392,7 @@ describe('math.ts', () => {
             const convertedSqrt = wadToSqrtX96(priceWad);
 
             expect(convertedWad).toBe(priceWad);
-            expect(convertedSqrt).toBe(79704936542881920866162254446n);
+            expect(convertedSqrt).toBe(79704936542881920826785134234n);
         });
     });
 });

@@ -1,8 +1,43 @@
 import type { Address } from 'viem';
-import { max, mulDivRoundingUp, wadToTick } from '../math';
+import {
+    abs,
+    max,
+    mulDivRoundingUp,
+    ratioToWad,
+    sqrtX96ToWad,
+    tickToWad,
+    wadToTick,
+    wdiv,
+    wdivUp,
+    wmul,
+    wmulInt,
+    wmulUp,
+} from '../math';
 import { MAX_BATCH_ORDER_COUNT, MIN_BATCH_ORDER_COUNT, RATIO_BASE, ZERO } from '../constants';
-import { Errors, ErrorCode, PairSnapshot, Side, UserSetting, type PlaceParam } from '../types';
-import { PlaceInput, type PlaceSimulation } from './order';
+import {
+    Errors,
+    ErrorCode,
+    MAX_ORDER_OR_RANGE,
+    Order,
+    PairSnapshot,
+    Side,
+    sideSign,
+    UserSetting,
+    type BatchPlaceParam,
+    type PlaceParam,
+} from '../types';
+import type { PlaceSimulation } from './order';
+
+function roundUpMarginPull(amountWad: bigint, quoteDecimals: number): bigint {
+    if (amountWad <= ZERO) {
+        return ZERO;
+    }
+    if (quoteDecimals >= 18) {
+        return amountWad;
+    }
+    const scaler = 10n ** BigInt(18 - quoteDecimals);
+    return ((amountWad + scaler - 1n) / scaler) * scaler;
+}
 
 // ============================================================================
 // Scaled Limit Order
@@ -31,6 +66,11 @@ export class ScaledLimitOrderInput {
                 baseQuantity: baseQuantity.toString(),
             });
         }
+        if (sideSign(side) === 0) {
+            throw Errors.validation('Order side must be LONG or SHORT', ErrorCode.INVALID_PARAM, {
+                side,
+            });
+        }
         if (levels.ticks && levels.pricesWad) throw Errors.encoding('Supply either ticks or pricesWad');
         const ticks = levels.ticks ?? levels.pricesWad.map(wadToTick);
         if (ticks.length < MIN_BATCH_ORDER_COUNT || ticks.length > MAX_BATCH_ORDER_COUNT) {
@@ -48,43 +88,155 @@ export class ScaledLimitOrderInput {
         this.sizeDistribution = sizeDistribution;
     }
 
+    /**
+     * Simulate `Instrument.batchPlace` with exact `Broker.calcBatchPlaceOrders` + `Broker.place` parity:
+     * - Upfront tradability / `placePaused` / `DORMANT` check matching `Instrument.batchPlace`
+     * - `sizes[i] = wmulInt(signedSize, ratioToWad(ratios[i]))` (`Broker.sol:91`)
+     * - `amounts[i] = wdivUp(wmulUp(max(markPrice, wadPrice), abs(sizes[i])), leverage)` with NO mark-price buffer (`Broker.sol:92`)
+     *   followed by `LibAccount.pullMargin` quote-token atom rounding (`Broker.sol:54`)
+     * - Sequential account evolution across `try Broker.place(...) catch {}` (`OrderOccupied` on duplicate ticks,
+     *   `OrderFull` once total open orders reach `MAX_ORDER_OR_RANGE = 30`)
+     * - Returns exact `batchPlaceParam` (`expiry`, `ticks`, `ratios`, `size`, `leverage`, `deadline`) for signing
+     */
     simulate(snapshot: PairSnapshot, userSetting: UserSetting): ScaledLimitOrderSimulation {
-        const { instrumentSetting } = snapshot;
+        const { instrumentSetting, amm, priceData } = snapshot;
 
         // Validate leverage
         userSetting.validateLeverage(instrumentSetting.maxLeverage);
 
-        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
+        // Instrument.batchPlace checks _onlyPlaceNotPaused(), onlyTradeable(expiry), and amm.status != DORMANT upfront
+        const tradability = snapshot.isOrderPlacementTradable();
+        if (!tradability.tradable) {
+            throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
+        }
 
+        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
         const minOrderSizes = alignedTicks.map((tick) => instrumentSetting.minOrderSizeAtTick(tick));
+        const signedTotalSize = this.baseQuantity * BigInt(sideSign(this.side));
 
         // Determine ratios based on size distribution
-        // For RANDOM distribution, fallback to FLAT if sizes violate minimum constraints
-        const ratios = this.calcRatios(alignedTicks.length, minOrderSizes);
+        const ratios = this.calcRatios(alignedTicks.length, minOrderSizes, signedTotalSize);
+        const deadline = userSetting.getDeadline(snapshot.blockInfo.timestamp);
+
+        const batchPlaceParam: BatchPlaceParam = {
+            expiry: snapshot.expiry,
+            ticks: [...alignedTicks],
+            ratios: [...ratios],
+            size: signedTotalSize,
+            leverage: userSetting.leverage,
+            deadline,
+        };
+
+        const markPrice = priceData.markPrice;
+        const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
+        const imrWad = ratioToWad(instrumentSetting.imr);
+        const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
+
+        // Evolving account order state across Instrument._batchPlace `try Broker.place(...) catch {}`
+        const occupiedTicks = new Set<number>(snapshot.getOccupiedLimitOrderTicks());
+        let orderCount = snapshot.portfolio.oids.length;
 
         const orders: (ScaledOrderDetail | null)[] = [];
         const failures: ScaledLimitOrderSimulation['failures'] = [];
-        const portionSizes = ratios.map((ratio) => (this.baseQuantity * BigInt(ratio)) / BigInt(RATIO_BASE));
 
         for (let i = 0; i < alignedTicks.length; i++) {
-            const basePortion = portionSizes[i];
             const tick = alignedTicks[i];
+            const ratio = ratios[i];
+            const signedPortionSize = wmulInt(signedTotalSize, ratioToWad(ratio));
+            const absPortionSize = abs(signedPortionSize);
 
-            if (basePortion === ZERO) {
+            if (absPortionSize === ZERO) {
                 failures.push({ index: i, tick, reason: 'Allocated order size rounds to zero' });
                 orders.push(null);
                 continue;
             }
 
             try {
-                const placeInput = new PlaceInput(this.traderAddress, tick, basePortion, this.side);
+                // 1. Tick alignment, bounds, side, and 2*IMR mark-price deviation (Broker.sol:40-52)
+                const tickValidation = instrumentSetting.isTickValidForLimitOrder(tick, this.side, amm.tick, markPrice);
+                if (!tickValidation.valid) {
+                    throw Errors.validation(
+                        tickValidation.reason || 'Invalid tick for limit order',
+                        ErrorCode.INVALID_TICK,
+                        { tick, side: this.side, ammTick: amm.tick }
+                    );
+                }
 
-                const [placeParam, simulation] = placeInput.simulate(snapshot, userSetting);
+                // 2. Fair price deviation (Broker.sol:48-49)
+                if (fairDeviationExceeded) {
+                    throw Errors.validation('FairDeviation: fair price deviation too large', ErrorCode.INVALID_PARAM, {
+                        fairPrice: fairPrice.toString(),
+                        markPrice: markPrice.toString(),
+                        maxDeviation: imrWad.toString(),
+                    });
+                }
+
+                // 3. Margin sizing (Broker.sol:92, NO markPriceBufferInBps) + pullMargin rounding (Broker.sol:54)
+                const wadPrice = tickToWad(tick);
+                const rawAmount = wdivUp(wmulUp(max(markPrice, wadPrice), absPortionSize), userSetting.leverage);
+                const pulledAmount = roundUpMarginPull(rawAmount, instrumentSetting.quoteDecimals);
+
+                // 4. IMR check (Broker.sol:58-60)
+                const orderValueForImr = wmul(max(markPrice, wadPrice), absPortionSize);
+                const minAmount = wmulUp(orderValueForImr, imrWad);
+                if (pulledAmount < minAmount) {
+                    throw Errors.validation(
+                        'OrderImrUnsafe: order margin below minimum required for IMR',
+                        ErrorCode.INVALID_AMOUNT,
+                        {
+                            amount: pulledAmount.toString(),
+                            minMarginRequired: minAmount.toString(),
+                        }
+                    );
+                }
+
+                // 5. Minimum order value check (Broker.sol:63-65)
+                const order = new Order(pulledAmount, signedPortionSize, tick, 0);
+                if (order.value < instrumentSetting.minOrderValue) {
+                    throw Errors.validation(
+                        'OrderTrivial: order value below minimum order value',
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            orderValue: order.value.toString(),
+                            minOrderValue: instrumentSetting.minOrderValue.toString(),
+                        }
+                    );
+                }
+
+                // 6. Evolving LibAccount.addOrder checks: OrderOccupied & OrderFull (LibAccount.sol:115-125)
+                if (occupiedTicks.has(tick)) {
+                    throw Errors.validation(
+                        `OrderOccupied: order slot already occupied at tick ${tick}`,
+                        ErrorCode.INVALID_TICK,
+                        {
+                            tick,
+                        }
+                    );
+                }
+                if (orderCount >= MAX_ORDER_OR_RANGE) {
+                    throw Errors.validation(
+                        `OrderFull: portfolio already holds maximum ${MAX_ORDER_OR_RANGE} orders`,
+                        ErrorCode.INVALID_PARAM,
+                        { orderCount, maxOrders: MAX_ORDER_OR_RANGE }
+                    );
+                }
+
+                // Level succeeded -> evolve occupied ticks and order count for subsequent levels in the batch
+                occupiedTicks.add(tick);
+                orderCount += 1;
+
+                const placeParam: PlaceParam = {
+                    expiry: snapshot.expiry,
+                    tick,
+                    size: signedPortionSize,
+                    amount: pulledAmount,
+                    deadline,
+                };
 
                 orders.push({
-                    ratio: ratios[i],
+                    ratio,
                     param: placeParam,
-                    simulation,
+                    simulation: { order },
                 });
             } catch (error) {
                 failures.push({ index: i, tick, reason: error instanceof Error ? error.message : String(error) });
@@ -92,25 +244,22 @@ export class ScaledLimitOrderInput {
             }
         }
 
-        // floor(total * ratio / RATIO_BASE) must reach the minimum at each level.
         const minBase = minOrderSizes.reduce(
             (total, minSize, index) =>
                 max(total, mulDivRoundingUp(max(1n, minSize), BigInt(RATIO_BASE), BigInt(ratios[index]))),
             ZERO
         );
-        return { orders, failures, minBase };
+        return { orders, failures, minBase, batchPlaceParam };
     }
 
     /**
      * Calculate order size ratios based on distribution strategy.
      * For RANDOM distribution, falls back to FLAT if tentative ratios violate minimum size constraints.
      */
-    private calcRatios(orderCount: number, minOrderSizes: bigint[]): number[] {
+    private calcRatios(orderCount: number, minOrderSizes: bigint[], signedTotalSize: bigint): number[] {
         if (this.sizeDistribution === BatchOrderSizeDistribution.RANDOM) {
             const tentativeRatios = generateBatchOrderRatios(this.sizeDistribution, orderCount);
-            const tentativeSizes = tentativeRatios.map(
-                (ratio) => (this.baseQuantity * BigInt(ratio)) / BigInt(RATIO_BASE)
-            );
+            const tentativeSizes = tentativeRatios.map((ratio) => abs(wmulInt(signedTotalSize, ratioToWad(ratio))));
             const violates = tentativeSizes.some((size, index) => size < minOrderSizes[index]);
             const minTotal = minOrderSizes.reduce((sum, size) => sum + size, ZERO);
             return violates && minTotal < this.baseQuantity
@@ -136,17 +285,13 @@ export interface ScaledLimitOrderSimulation {
     orders: (ScaledOrderDetail | null)[];
     /**
      * Minimum base quantity required to ensure all orders meet their minimum size constraints.
-     *
-     * Each order has a minimum order size requirement based on its tick price and the instrument's
-     * minOrderValue setting. This field represents the minimum total baseQuantity that must be used
-     * to ensure every order in the batch meets its individual minimum size requirement.
-     *
-     * To derive aggregated values:
-     * - `totalBase`: Use the input `baseQuantity` (it's the same value)
-     * - `totalQuote`: `orders.reduce((sum, order) => sum + (order ? order.simulation.order.value : 0n), 0n)`
-     * - `totalMargin`: `orders.reduce((sum, order) => sum + (order ? order.param.amount : 0n), 0n)`
      */
     minBase: bigint;
+    /**
+     * Exact `Instrument.batchPlace` payload (`expiry`, `ticks`, `ratios`, `size`, `leverage`, `deadline`)
+     * matching the simulated batch without post-preview ratio redistribution.
+     */
+    batchPlaceParam: BatchPlaceParam;
 }
 
 // ============================================================================
@@ -173,9 +318,6 @@ export function generateBatchOrderRatios(sizeDistribution: BatchOrderSizeDistrib
     if (orderCount <= 0) {
         throw Errors.validation('orderCount must be positive', ErrorCode.INVALID_PARAM, { orderCount });
     }
-    // batchPlace() supports up to 9 orders, and ScaledLimitOrderInput enforces the same constraint.
-    // Keeping this bound here prevents accidental huge allocations and avoids invalid RANDOM distributions
-    // (e.g., negative ratios when orderCount is very large).
     if (orderCount > MAX_BATCH_ORDER_COUNT) {
         throw Errors.validation(`orderCount must be between 1 and ${MAX_BATCH_ORDER_COUNT}`, ErrorCode.INVALID_PARAM, {
             orderCount,
@@ -201,10 +343,6 @@ export function generateBatchOrderRatios(sizeDistribution: BatchOrderSizeDistrib
     }
 }
 
-/**
- * Generate flat ratios where each order gets an equal share.
- * The remainder from division is added to the last ratio to ensure sum equals RATIO_BASE.
- */
 function generateFlatRatios(orderCount: number): number[] {
     const baseRatio = Math.floor(RATIO_BASE / orderCount);
     const remainder = RATIO_BASE - baseRatio * orderCount;
@@ -213,17 +351,10 @@ function generateFlatRatios(orderCount: number): number[] {
     return ratios;
 }
 
-/**
- * Generate weighted ratios based on a weight function.
- * Ratios are proportional to weights, with remainder added to the last ratio.
- */
 function generateWeightedRatios(orderCount: number, weightFn: (index: number) => number): number[] {
     const weights = Array.from({ length: orderCount }, (_, index) => weightFn(index));
     const sum = weights.reduce((acc, weight) => acc + weight, 0);
     if (sum === 0) {
-        // If total weight is zero, it's impossible to distribute weighted ratios.
-        // This can happen if weightFn returns 0 for all inputs.
-        // Fall back to a flat distribution as a sensible default.
         return generateFlatRatios(orderCount);
     }
     let totalRatio = 0;
@@ -232,15 +363,10 @@ function generateWeightedRatios(orderCount: number, weightFn: (index: number) =>
         totalRatio += ratio;
         return ratio;
     });
-    // Add remainder to last ratio to ensure sum equals RATIO_BASE
     ratios[orderCount - 1] += RATIO_BASE - totalRatio;
     return ratios;
 }
 
-/**
- * Generate random ratios within RANDOM_SPREAD of the average.
- * Ratios are adjusted to sum to RATIO_BASE while respecting min/max bounds.
- */
 function generateRandomRatios(orderCount: number): number[] {
     const average = RATIO_BASE / orderCount;
     const minRatio = Math.ceil(average * (1 - RANDOM_SPREAD));
@@ -256,21 +382,12 @@ function generateRandomRatios(orderCount: number): number[] {
     return ratios;
 }
 
-/**
- * Adjust ratios to sum exactly to RATIO_BASE while respecting min/max bounds.
- * Uses incremental adjustment first, then applies final remainder to last ratio if needed.
- *
- * @param ratios - Array of ratios to adjust (modified in place)
- * @param minRatio - Minimum allowed ratio value
- * @param maxRatio - Maximum allowed ratio value
- */
 function adjustRatiosToTotal(ratios: number[], minRatio: number, maxRatio: number) {
     let currentTotal = ratios.reduce((acc, ratio) => acc + ratio, 0);
     const targetTotal = RATIO_BASE;
     const increment = currentTotal < targetTotal ? 1 : -1;
     const maxIterations = ratios.length * Math.abs(targetTotal - currentTotal);
 
-    // Adjust ratios incrementally while respecting min/max bounds
     let iterations = 0;
     while (currentTotal !== targetTotal && iterations < maxIterations) {
         let adjusted = false;
@@ -282,16 +399,12 @@ function adjustRatiosToTotal(ratios: number[], minRatio: number, maxRatio: numbe
                 adjusted = true;
             }
         }
-        // Safety check: if no adjustments were made, break to avoid infinite loop
         if (!adjusted) {
             break;
         }
         iterations++;
     }
 
-    // Final adjustment: add any remaining difference to the last ratio
-    // This handles edge cases where incremental adjustment couldn't reach exact total
-    // Note: This may violate min/max bounds if the difference is large, but ensures sum is correct
     const finalTotal = currentTotal;
     if (finalTotal !== targetTotal) {
         ratios[ratios.length - 1] += targetTotal - finalTotal;

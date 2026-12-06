@@ -258,11 +258,11 @@
                 }
             },
             "expected": {
-                "amount": "1000000000000000003",
+                "amount": "1000000000000000000",
                 "simulation": {
                     "realized": "0",
                     "postPosition": {
-                        "balance": "1000000000000000003",
+                        "balance": "1000000000000000000",
                         "size": "3000000000000000000",
                         "entryNotional": "3000000000000000000",
                         "entrySocialLossIndex": "0",
