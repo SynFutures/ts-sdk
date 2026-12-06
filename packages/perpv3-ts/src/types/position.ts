@@ -1,6 +1,20 @@
-import { abs, frac, ratioToWad, tickToWad, wdiv, wdivDown, wdivUp, wmul, wmulDown, wmulInt, wmulUp } from '../math';
+import {
+    abs,
+    frac,
+    max,
+    ratioToWad,
+    tickToWad,
+    wdiv,
+    wdivDown,
+    wdivUp,
+    wmul,
+    wmulDown,
+    wmulInt,
+    wmulUp,
+} from '../math';
 import { ONE_RATIO, ZERO } from '../constants';
 import { PERP_EXPIRY, type Amm, type TradeParam } from './contract';
+import { Errors, ErrorCode } from './error';
 import type { QuotationWithSize } from './quotation';
 
 export class Position {
@@ -106,9 +120,9 @@ export class Position {
             return this.balance;
         }
         if (increase) {
-            const unrealizedPnl = this.pnl(amm, price);
+            const unrealizedPnl = this.pricePnl(price) - this.socialLoss(amm);
             const unrealizedLoss = unrealizedPnl < ZERO ? unrealizedPnl : ZERO;
-            return this.balance + unrealizedLoss;
+            return this.balance + unrealizedLoss + this.fundingFee(amm);
         } else {
             return this.balance + this.pnl(amm, price);
         }
@@ -148,10 +162,10 @@ export class Position {
         amm: Amm,
         tradeParam: TradeParam,
         quotationWithSize: QuotationWithSize,
-        targetLeverage: bigint
+        targetLeverage: bigint,
+        totalFee: bigint = quotationWithSize.quotation.fee
     ): bigint {
         const markPrice = quotationWithSize.quotation.mark;
-        const quotationFee = quotationWithSize.quotation.fee;
         const preEquity = this.equity(amm, markPrice);
         const tradeSize = tradeParam.size;
         const postSize = this.size + tradeSize;
@@ -163,11 +177,16 @@ export class Position {
         const markNotional = wmul(markPrice, quotationWithSize.baseQuantity);
         const tradeLoss = sign > ZERO ? worstNotional - markNotional : markNotional - worstNotional;
 
-        // Full close: ensure worst-case (limit price) equity is non-negative.
+        // Full close: ensure worst-case (limit price or quoted strike) equity is non-negative.
         // If preEquity is insufficient to cover tradeLoss + fee, user must transfer in extra margin.
         // Otherwise, no explicit transfer is needed and remaining margin will be gathered by Gate.
         if (postSize === ZERO) {
-            const requiredMargin = tradeLoss + quotationFee - preEquity;
+            const quotedLoss =
+                sign > ZERO
+                    ? quotationWithSize.quotation.entryNotional - markNotional
+                    : markNotional - quotationWithSize.quotation.entryNotional;
+            const effectiveTradeLoss = max(tradeLoss, quotedLoss);
+            const requiredMargin = effectiveTradeLoss + totalFee - preEquity;
             return requiredMargin > ZERO ? requiredMargin : ZERO;
         }
 
@@ -176,7 +195,64 @@ export class Position {
         }
 
         const postEquity = wdiv(wmul(markPrice, abs(postSize)), targetLeverage);
-        return postEquity - preEquity + tradeLoss + quotationFee;
+        return postEquity - preEquity + tradeLoss + totalFee;
+    }
+
+    /**
+     * Calculate worst-case margin shortfall when closing or reducing an existing position
+     * without re-targeting leverage on partial closes.
+     *
+     * - Full close (`postSize === 0`): `max(0n, effectiveTradeLoss + totalFee - preEquity)`
+     * - Partial close (`0 < abs(postSize) < abs(size)`): `max(0n, mmrRequirement + effectiveTradeLoss + totalFee - preEquity)`
+     */
+    marginForClose(
+        amm: Amm,
+        tradeParam: TradeParam,
+        quotationWithSize: QuotationWithSize,
+        maintenanceMarginRatio: number,
+        totalFee: bigint = quotationWithSize.quotation.fee
+    ): bigint {
+        if (this.size === ZERO) {
+            throw Errors.simulation('PositionNotExist: no open position to close', ErrorCode.MISSING_POSITION);
+        }
+        const tradeSize = tradeParam.size;
+        if (this.size * tradeSize >= ZERO) {
+            throw Errors.validation('Close trade direction must oppose current position', ErrorCode.INVALID_SIZE, {
+                positionSize: this.size.toString(),
+                tradeSize: tradeSize.toString(),
+            });
+        }
+        if (abs(tradeSize) > abs(this.size)) {
+            throw Errors.validation('Close trade size exceeds current position size', ErrorCode.INVALID_SIZE, {
+                positionSize: this.size.toString(),
+                tradeSize: tradeSize.toString(),
+            });
+        }
+
+        const markPrice = quotationWithSize.quotation.mark;
+        const preEquity = this.equity(amm, markPrice);
+        const postSize = this.size + tradeSize;
+
+        const sign = tradeSize >= ZERO ? 1n : -1n;
+        const limitPrice = tickToWad(tradeParam.limitTick);
+        const worstNotional = wmul(limitPrice, quotationWithSize.baseQuantity);
+        const markNotional = wmul(markPrice, quotationWithSize.baseQuantity);
+        const tradeLoss = sign > ZERO ? worstNotional - markNotional : markNotional - worstNotional;
+        const quotedLoss =
+            sign > ZERO
+                ? quotationWithSize.quotation.entryNotional - markNotional
+                : markNotional - quotationWithSize.quotation.entryNotional;
+        const effectiveTradeLoss = max(tradeLoss, quotedLoss);
+
+        if (postSize === ZERO) {
+            const requiredMargin = effectiveTradeLoss + totalFee - preEquity;
+            return requiredMargin > ZERO ? requiredMargin : ZERO;
+        }
+
+        const remainingValue = wmul(markPrice, abs(postSize));
+        const mmrRequirement = wmulUp(remainingValue, ratioToWad(maintenanceMarginRatio));
+        const requiredMargin = mmrRequirement + effectiveTradeLoss + totalFee - preEquity;
+        return requiredMargin > ZERO ? requiredMargin : ZERO;
     }
 
     /**
@@ -194,19 +270,18 @@ export class Position {
     }
 
     /**
-     * Calculate maximum withdrawable margin from position
+     * Calculate maximum withdrawable margin from position, matching `LibPosition.maxWithdrawableMargin`.
      */
     maxWithdrawable(amm: Amm, initialMarginRatio: number, price: bigint): bigint {
-        const pnl = this.pnl(amm, price);
         const socialLoss = this.socialLoss(amm);
+        const purePnl = this.pricePnl(price);
         const fundingFee = this.fundingFee(amm);
 
-        const purePnl = pnl + socialLoss - fundingFee;
-        const unrealizedLoss = purePnl > ZERO ? ZERO : purePnl - socialLoss;
+        const unrealizedLoss = -socialLoss + (purePnl > ZERO ? ZERO : purePnl);
 
-        const positionValue = wmulUp(price, abs(this.size));
+        const positionValue = wmul(price, abs(this.size));
         const imRequirement = wmulUp(positionValue, ratioToWad(initialMarginRatio));
-        const withdrawable = this.balance + unrealizedLoss - imRequirement;
+        const withdrawable = this.balance + unrealizedLoss + fundingFee - imRequirement;
 
         return withdrawable > ZERO ? withdrawable : ZERO;
     }
@@ -235,33 +310,75 @@ export class Position {
     }
 
     /**
-     * Check if position is Initial Margin Ratio safe
+     * Check if position is Initial Margin Ratio safe, matching `LibPosition.isPositionSafe`
      */
     isImrSafe(amm: Amm, initialMarginRatio: number, increase: boolean, price: bigint): boolean {
         if (this.size === ZERO) return true;
 
-        const equity = this.equity(amm, price, increase);
-        if (equity <= ZERO) return false;
+        const fullEquity = this.equity(amm, price, false);
+        if (fullEquity < ZERO) return false;
 
         const positionValue = wmul(abs(this.size), price);
         const requiredMargin = wmulUp(positionValue, ratioToWad(initialMarginRatio));
 
-        return equity >= requiredMargin;
+        if (fullEquity < requiredMargin) return false;
+        if (increase) {
+            return this.equity(amm, price, true) >= requiredMargin;
+        }
+        return true;
     }
 
     /**
      * Check if position is Maintenance Margin Ratio safe
      */
     isMmrSafe(amm: Amm, maintenanceMarginRatio: number, price: bigint): boolean {
-        if (this.size === ZERO) return true;
+        if (this.size === ZERO) return this.balance >= ZERO;
 
         const equity = this.equity(amm, price);
-        if (equity <= ZERO) return false;
+        if (equity < ZERO) return false;
 
         const positionValue = wmul(abs(this.size), price);
         const requiredMargin = wmulUp(positionValue, ratioToWad(maintenanceMarginRatio));
 
         return equity >= requiredMargin;
+    }
+
+    /**
+     * Calculate additional margin needed to make position MMR safe
+     */
+    additionMarginToMmrSafe(amm: Amm, maintenanceMarginRatio: number, price: bigint): bigint {
+        if (this.size === ZERO) {
+            return this.balance < ZERO ? -this.balance : ZERO;
+        }
+        const notional = wmul(abs(this.size), price);
+        const requiredMargin = wmulUp(notional, ratioToWad(maintenanceMarginRatio));
+        const equity = this.equity(amm, price);
+        const deficit = requiredMargin - equity;
+        return deficit > ZERO ? deficit : ZERO;
+    }
+
+    /**
+     * Realize accrued funding fee (for perpetuals) and social loss onto position balance and entry indices,
+     * matching `Oyster.adjust` / `LibPosition.realizeFundingIncome` + `LibPosition.realizeSocialLoss`.
+     */
+    realize(amm: Amm): { position: Position; realized: bigint } {
+        let current: Position = new Position(
+            this.balance,
+            this.size,
+            this.entryNotional,
+            this.entrySocialLossIndex,
+            this.entryFundingIndex
+        );
+        let realized = ZERO;
+        if (amm.expiry === PERP_EXPIRY) {
+            const { position: afterFunding, pnl: fundingPnl } = Position.realizeFundingFee(amm, current);
+            current = afterFunding;
+            realized += fundingPnl;
+        }
+        const { position: afterSocial, socialLoss } = Position.realizeSocialLoss(amm, current);
+        current = afterSocial;
+        realized -= socialLoss;
+        return { position: current, realized };
     }
 
     liquidationPrice(amm: Amm, mmr: number): bigint {
@@ -406,8 +523,20 @@ export class Position {
     }
 
     private static realizeFundingFee(amm: Amm, original: Position): { position: Position; pnl: bigint } {
-        const funding = original.fundingFee(amm);
-        if (funding === ZERO || original.size === ZERO) {
+        if (original.size === ZERO || amm.expiry !== PERP_EXPIRY) {
+            return {
+                position: new Position(
+                    original.balance,
+                    original.size,
+                    original.entryNotional,
+                    original.entrySocialLossIndex,
+                    original.entryFundingIndex
+                ),
+                pnl: ZERO,
+            };
+        }
+        const targetFundingIndex = original.size > ZERO ? amm.longFundingIndex : amm.shortFundingIndex;
+        if (targetFundingIndex === original.entryFundingIndex) {
             return {
                 position: new Position(
                     original.balance,
@@ -420,19 +549,32 @@ export class Position {
             };
         }
 
+        const funding = original.fundingFee(amm);
         const position = new Position(
             original.balance + funding,
             original.size,
             original.entryNotional,
             original.entrySocialLossIndex,
-            original.size > ZERO ? amm.longFundingIndex : amm.shortFundingIndex
+            targetFundingIndex
         );
         return { position, pnl: funding };
     }
 
     private static realizeSocialLoss(amm: Amm, original: Position): { position: Position; socialLoss: bigint } {
-        const socialLoss = original.socialLoss(amm);
-        if (socialLoss === ZERO || original.size === ZERO) {
+        if (original.size === ZERO) {
+            return {
+                position: new Position(
+                    original.balance,
+                    original.size,
+                    original.entryNotional,
+                    original.entrySocialLossIndex,
+                    original.entryFundingIndex
+                ),
+                socialLoss: ZERO,
+            };
+        }
+        const targetSocialLossIndex = original.size > ZERO ? amm.longSocialLossIndex : amm.shortSocialLossIndex;
+        if (targetSocialLossIndex === original.entrySocialLossIndex) {
             return {
                 position: new Position(
                     original.balance,
@@ -445,11 +587,12 @@ export class Position {
             };
         }
 
+        const socialLoss = original.socialLoss(amm);
         const position = new Position(
             original.balance - socialLoss,
             original.size,
             original.entryNotional,
-            original.size > ZERO ? amm.longSocialLossIndex : amm.shortSocialLossIndex,
+            targetSocialLossIndex,
             original.entryFundingIndex
         );
         return { position, socialLoss };

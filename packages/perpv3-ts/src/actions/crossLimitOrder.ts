@@ -1,13 +1,18 @@
 import type { Address } from 'viem';
+import { getABI } from '../abis';
 import { ZERO } from '../constants';
+import { inquireByBaseSize } from '../queries';
+import { isApiConfig, type ApiConfig, type RpcConfig } from '../queries/config';
 import {
     Errors,
     ErrorCode,
     PairSnapshot,
     QuotationWithSize,
     Side,
+    sideSign,
     UserSetting,
     type PlaceParam,
+    type Quotation,
     type TradeParam,
 } from '../types';
 import { PlaceInput, type PlaceSimulation } from './order';
@@ -17,18 +22,30 @@ import { TradeInput, type TradeSimulation } from './trade';
 // Cross Limit Order
 // ============================================================================
 
+export interface CrossLimitOrderSimulateOptions {
+    /**
+     * When `true` and `baseQuantity <= quotationWithSize.baseQuantity` (`totalBase <= sizeToTarget`),
+     * returns a single-leg market-only result (`isMarketOnly: true`) instead of throwing
+     * `'No remaining size for limit order after market trade'`.
+     */
+    allowMarketOnly?: boolean;
+    /**
+     * Exact same-block quotation for `baseQuantity` when `allowMarketOnly` is `true`
+     * and `baseQuantity < quotationWithSize.baseQuantity`.
+     * Automatically fetched at `snapshot.blockInfo.height` when calling `simulateWithInquire(...)`.
+     */
+    marketOnlyQuotation?: Quotation | QuotationWithSize;
+    /**
+     * Optional Base `limitStabilityFeeRatio` cap forwarded to the market leg `TradeInput`.
+     */
+    limitStabilityFeeRatio?: number;
+}
+
 /**
  * CrossLimitOrderInput simulates a cross limit order that combines:
- * 1. A market trade leg (executed immediately at current price)
- * 2. A limit order leg (placed at target tick after market execution)
- *
- * The order splits the total baseQuantity into two parts:
- * - Market leg: Uses quotationWithSize.baseQuantity (determined by targetTick)
- * - Limit leg: Remaining baseQuantity after market execution
- *
- * This is useful for strategies that want to:
- * - Push the price to a target level (via market trade)
- * - Place a limit order at a better price after the push
+ * 1. A market trade leg (executed immediately at current price, capped at the tighter of `targetTick` and slippage)
+ * 2. A limit order leg (placed at target tick after market execution), or an opt-in market-only execution
+ *    when `baseQuantity <= quotationWithSize.baseQuantity` (`allowMarketOnly: true`).
  */
 export class CrossLimitOrderInput {
     public readonly traderAddress: Address;
@@ -37,18 +54,15 @@ export class CrossLimitOrderInput {
     public readonly baseQuantity: bigint;
     public readonly targetTick: number;
 
-    /**
-     * Create a new CrossLimitOrderInput instance.
-     *
-     * @param traderAddress - Address of the trader placing the order
-     * @param side - Order side (LONG or SHORT)
-     * @param baseQuantity - Total base quantity to split between market and limit legs
-     * @param targetTick - Target tick for the market leg (determines how much to trade)
-     */
     constructor(traderAddress: Address, side: Side, baseQuantity: bigint, targetTick: number) {
         if (baseQuantity <= 0n) {
             throw Errors.validation('baseQuantity must be positive', ErrorCode.INVALID_SIZE, {
                 baseQuantity: baseQuantity.toString(),
+            });
+        }
+        if (sideSign(side) === 0) {
+            throw Errors.validation('Order side must be LONG or SHORT', ErrorCode.INVALID_PARAM, {
+                side,
             });
         }
 
@@ -59,31 +73,38 @@ export class CrossLimitOrderInput {
     }
 
     /**
-     * Simulate the cross limit order by splitting it into market and limit legs.
+     * Simulate the cross limit order synchronously.
      *
-     * Process:
-     * 1. Validate target tick is on correct side of current AMM tick
-     * 2. Validate quotationWithSize matches the expected side
-     * 3. Simulate market leg trade using TradeInput
-     * 4. Validate market leg meets minimum trade value (for new positions)
-     * 5. Calculate remaining base quantity for limit leg
-     * 6. Update snapshot with post-market AMM tick
-     * 7. Calculate and validate limit order tick (must be on correct side of post-market tick)
-     * 8. Simulate limit leg order using PlaceInput
-     * 9. Aggregate results and return simulation
-     *
-     * @param snapshot - Pair snapshot with current on-chain state
-     * @param quotationWithSize - Quotation for the market leg trade (determines market leg size)
-     * @param userSetting - User settings (deadline, slippage, leverage, etc.)
-     * @returns CrossLimitOrderSimulation with both legs' parameters and simulation results
-     * @throws {ValidationError} If validation fails (tick, size, leverage, etc.)
-     * @throws {SimulationError} If simulation fails (instrument not tradable, etc.)
+     * - Default (`allowMarketOnly` omitted or `false`): preserves the two-leg `CrossLimitOrderSimulation` API
+     *   and throws when `baseQuantity <= quotationWithSize.baseQuantity`.
+     * - Opt-in (`allowMarketOnly: true`): when `baseQuantity <= quotationWithSize.baseQuantity`, simulates a
+     *   single-leg market trade for `baseQuantity` (reusing `quotationWithSize` at equality or requiring
+     *   same-block `marketOnlyQuotation` when `baseQuantity < quotationWithSize.baseQuantity`).
      */
     simulate(
         snapshot: PairSnapshot,
         quotationWithSize: QuotationWithSize,
-        userSetting: UserSetting
-    ): CrossLimitOrderSimulation {
+        userSetting: UserSetting,
+        options?: CrossLimitOrderSimulateOptions & { allowMarketOnly?: false }
+    ): CrossLimitOrderSimulation;
+    simulate(
+        snapshot: PairSnapshot,
+        quotationWithSize: QuotationWithSize,
+        userSetting: UserSetting,
+        options: CrossLimitOrderSimulateOptions & { allowMarketOnly: true }
+    ): CrossLimitOrderResult;
+    simulate(
+        snapshot: PairSnapshot,
+        quotationWithSize: QuotationWithSize,
+        userSetting: UserSetting,
+        options?: CrossLimitOrderSimulateOptions
+    ): CrossLimitOrderResult;
+    simulate(
+        snapshot: PairSnapshot,
+        quotationWithSize: QuotationWithSize,
+        userSetting: UserSetting,
+        options?: CrossLimitOrderSimulateOptions
+    ): CrossLimitOrderResult {
         const { instrumentSetting, portfolio } = snapshot;
 
         // Validate leverage
@@ -101,17 +122,67 @@ export class CrossLimitOrderInput {
         const isLong = this.side === Side.LONG;
 
         // Validate quotation matches expected side
-        // For LONG: quotation size should be positive
-        // For SHORT: quotation size should be negative
-        if (isLong ? quotationWithSize.size < ZERO : quotationWithSize.size > ZERO) {
+        if (isLong ? quotationWithSize.size <= ZERO : quotationWithSize.size >= ZERO) {
             throw Errors.validation('Swap quote returned opposite side', ErrorCode.INVALID_SIZE, {
                 swapSize: quotationWithSize.size.toString(),
             });
         }
 
-        // Simulate market leg: execute trade immediately at current price
-        // The market leg size is determined by quotationWithSize.baseQuantity
-        const marketTradeInput = new TradeInput(this.traderAddress, quotationWithSize.baseQuantity, this.side);
+        // Opt-in market-only boundary when totalBase <= sizeToTarget
+        if (options?.allowMarketOnly && this.baseQuantity <= quotationWithSize.baseQuantity) {
+            const activeQuotation = this.resolveMarketOnlyQuotation(snapshot, quotationWithSize, options);
+            const effectiveLimitTick = this.computeTighterLimitTick(activeQuotation, userSetting);
+
+            const marketTradeInput = new TradeInput(
+                this.traderAddress,
+                activeQuotation.baseQuantity,
+                this.side,
+                undefined,
+                {
+                    limitTick: effectiveLimitTick,
+                    limitStabilityFeeRatio: options.limitStabilityFeeRatio,
+                }
+            );
+            const [marketTradeParam, marketSimulation] = marketTradeInput.simulate(
+                snapshot,
+                activeQuotation,
+                userSetting
+            );
+
+            if (
+                portfolio.position.size === ZERO &&
+                activeQuotation.quotation.entryNotional < instrumentSetting.minTradeValue
+            ) {
+                throw Errors.validation(
+                    'Market trade size too small for opening new position',
+                    ErrorCode.INVALID_SIZE,
+                    {
+                        entryNotional: activeQuotation.quotation.entryNotional.toString(),
+                        minTradeValue: instrumentSetting.minTradeValue.toString(),
+                    }
+                );
+            }
+
+            return {
+                isMarketOnly: true,
+                tradeParam: marketTradeParam,
+                tradeSimulation: marketSimulation,
+                marketQuotation: activeQuotation,
+            };
+        }
+
+        // Two-leg path: compute tighter limitTick BEFORE TradeInput computes margin and validates strike <= / >= limitPrice
+        const effectiveLimitTick = this.computeTighterLimitTick(quotationWithSize, userSetting);
+        const marketTradeInput = new TradeInput(
+            this.traderAddress,
+            quotationWithSize.baseQuantity,
+            this.side,
+            undefined,
+            {
+                limitTick: effectiveLimitTick,
+                limitStabilityFeeRatio: options?.limitStabilityFeeRatio,
+            }
+        );
 
         const [marketTradeParam, marketSimulation] = marketTradeInput.simulate(
             snapshot,
@@ -120,7 +191,6 @@ export class CrossLimitOrderInput {
         );
 
         // Validate market leg meets minimum trade value requirement (only for opening new positions)
-        // This prevents dust trades when opening positions
         if (
             portfolio.position.size === ZERO &&
             quotationWithSize.quotation.entryNotional < instrumentSetting.minTradeValue
@@ -132,7 +202,6 @@ export class CrossLimitOrderInput {
         }
 
         // Calculate remaining base quantity for limit leg
-        // Limit leg gets whatever is left after market execution
         const remainingBase = this.baseQuantity - quotationWithSize.baseQuantity;
         if (remainingBase <= ZERO) {
             throw Errors.validation('No remaining size for limit order after market trade', ErrorCode.INVALID_SIZE, {
@@ -142,46 +211,29 @@ export class CrossLimitOrderInput {
             });
         }
 
-        // After market execution, the AMM tick moves to postTick
-        // For limit order validation, we need to use the post-market tick, not the original tick
+        // Update snapshot with post-trade AMM tick and sqrtPX96
         const amm = snapshot.amm;
         const postAmmTick = quotationWithSize.quotation.postTick;
-        // Place validation relies on both `amm.tick` (side check) and `amm.sqrtPX96` (fair-price deviation check).
-        // Use post-trade values from quotation to avoid inconsistent snapshot state.
         const updatedAmm = { ...amm, tick: postAmmTick, sqrtPX96: quotationWithSize.quotation.sqrtPostFairPX96 };
-        const updatedSnapshot = snapshot.with({ amm: updatedAmm });
+        const updatedSnapshot = snapshot.with({
+            amm: updatedAmm,
+            portfolio: { ...snapshot.portfolio, position: marketSimulation.postPosition },
+        });
 
-        // Calculate limit order tick: must be on the correct side of post-market tick
-        // For LONG orders: limit tick must be < postAmmTick (below post-market price)
-        // For SHORT orders: limit tick must be > postAmmTick (above post-market price)
-        //
-        // The market leg execution moves the AMM price from the current tick to `postAmmTick`.
-        // The limit order must be placed at a price better than the new market price:
-        // - LONG orders: placed below market (tick < postAmmTick) to buy at a lower price
-        // - SHORT orders: placed above market (tick > postAmmTick) to sell at a higher price
-        //
-        // If the original `targetTick` is no longer valid (on wrong side of `postAmmTick`),
-        // we adjust it to be one `orderSpacing` away from `postAmmTick` on the correct side.
-        // This ensures the limit order is always placeable after the market leg execution.
         let limitOrderTick = instrumentSetting.alignOrderTick(this.targetTick);
         if (isLong) {
-            // Must be strictly below post-trade AMM tick, and aligned to orderSpacing.
             if (limitOrderTick >= postAmmTick) {
                 limitOrderTick = instrumentSetting.alignTickStrictlyBelow(postAmmTick);
             }
         } else {
-            // Must be strictly above post-trade AMM tick, and aligned to orderSpacing.
             if (limitOrderTick <= postAmmTick) {
                 limitOrderTick = instrumentSetting.alignTickStrictlyAbove(postAmmTick);
             }
         }
 
-        // Simulate limit leg: place order at calculated tick with remaining base quantity
         const limitOrderPlaceInput = new PlaceInput(this.traderAddress, limitOrderTick, remainingBase, this.side);
-
         const [limitPlaceParam, limitSimulation] = limitOrderPlaceInput.simulate(updatedSnapshot, userSetting);
 
-        // Aggregate results from both legs
         const result: CrossLimitOrderSimulation = {
             tradeParam: marketTradeParam,
             tradeSimulation: marketSimulation,
@@ -191,22 +243,147 @@ export class CrossLimitOrderInput {
 
         return result;
     }
+
+    /**
+     * Async cross-limit simulation helper that supports opt-in market-only execution (`allowMarketOnly: true` by default):
+     * - When `baseQuantity > quotationWithSize.baseQuantity`, runs standard two-leg simulation with zero extra RPC calls.
+     * - When `baseQuantity === quotationWithSize.baseQuantity`, reuses `quotationWithSize` with zero extra RPC calls.
+     * - When `baseQuantity < quotationWithSize.baseQuantity`, re-quotes exact `signedTotalBase` via `inquireByBaseSize`
+     *   pinned to `snapshot.blockInfo.height` (for `RpcConfig`) and verifies pre-trade AMM state consistency.
+     */
+    async simulateWithInquire(
+        snapshot: PairSnapshot,
+        quotationWithSize: QuotationWithSize,
+        userSetting: UserSetting,
+        config: ApiConfig | RpcConfig,
+        options?: Omit<CrossLimitOrderSimulateOptions, 'allowMarketOnly'> & { allowMarketOnly?: boolean }
+    ): Promise<CrossLimitOrderResult> {
+        const allowMarketOnly = options?.allowMarketOnly ?? true;
+        if (!allowMarketOnly || this.baseQuantity > quotationWithSize.baseQuantity) {
+            return this.simulate(snapshot, quotationWithSize, userSetting, {
+                ...options,
+                allowMarketOnly,
+            });
+        }
+
+        if (this.baseQuantity === quotationWithSize.baseQuantity || options?.marketOnlyQuotation !== undefined) {
+            return this.simulate(snapshot, quotationWithSize, userSetting, {
+                ...options,
+                allowMarketOnly: true,
+            });
+        }
+
+        const signedTotalBase = this.baseQuantity * BigInt(sideSign(this.side));
+        const readOptions =
+            !isApiConfig(config) && snapshot.blockInfo.height > 0
+                ? { blockNumber: BigInt(snapshot.blockInfo.height) }
+                : undefined;
+        let exactQuotation: Quotation;
+        if (!isApiConfig(config) && config.observer.version === 'legacy') {
+            if (config.publicClient.chain && config.publicClient.chain.id !== config.chainId) {
+                throw new Error(
+                    `RPC client chain ${config.publicClient.chain.id} does not match configured chain ${config.chainId}`
+                );
+            }
+            const rawQuotation = (await config.publicClient.readContract({
+                address: snapshot.instrumentAddress,
+                abi: getABI('legacy', 'Instrument'),
+                functionName: 'inquire',
+                args: [snapshot.expiry, signedTotalBase],
+                ...readOptions,
+            })) as Quotation;
+            exactQuotation = {
+                ...rawQuotation,
+                tick: Number(rawQuotation.tick),
+                postTick: Number(rawQuotation.postTick),
+            };
+        } else {
+            exactQuotation = await inquireByBaseSize(
+                snapshot.instrumentAddress,
+                snapshot.expiry,
+                signedTotalBase,
+                config,
+                readOptions
+            );
+        }
+
+        return this.simulate(snapshot, quotationWithSize, userSetting, {
+            ...options,
+            allowMarketOnly: true,
+            marketOnlyQuotation: new QuotationWithSize(signedTotalBase, exactQuotation),
+        });
+    }
+
+    private computeTighterLimitTick(quotationWithSize: QuotationWithSize, userSetting: UserSetting): number {
+        const slippageLimitTick = userSetting.getTradeLimitTick(quotationWithSize.tradePrice, this.side);
+        return this.side === Side.LONG
+            ? Math.min(this.targetTick, slippageLimitTick)
+            : Math.max(this.targetTick, slippageLimitTick);
+    }
+
+    private resolveMarketOnlyQuotation(
+        snapshot: PairSnapshot,
+        quotationWithSize: QuotationWithSize,
+        options: CrossLimitOrderSimulateOptions
+    ): QuotationWithSize {
+        const signedTotalBase = this.baseQuantity * BigInt(sideSign(this.side));
+
+        if (options.marketOnlyQuotation === undefined) {
+            if (this.baseQuantity === quotationWithSize.baseQuantity) {
+                return quotationWithSize;
+            }
+            throw Errors.validation(
+                'Exact marketOnlyQuotation is required when baseQuantity < quotationWithSize.baseQuantity in sync simulate(); pass marketOnlyQuotation or use simulateWithInquire()',
+                ErrorCode.INVALID_PARAM,
+                {
+                    totalBase: this.baseQuantity.toString(),
+                    sizeToTarget: quotationWithSize.baseQuantity.toString(),
+                }
+            );
+        }
+
+        const normalized =
+            options.marketOnlyQuotation instanceof QuotationWithSize
+                ? options.marketOnlyQuotation
+                : new QuotationWithSize(signedTotalBase, options.marketOnlyQuotation);
+
+        if (normalized.size !== signedTotalBase) {
+            throw Errors.validation(
+                'marketOnlyQuotation size and direction must match total baseQuantity',
+                ErrorCode.INVALID_SIZE,
+                {
+                    expectedSize: signedTotalBase.toString(),
+                    quotationSize: normalized.size.toString(),
+                }
+            );
+        }
+
+        if (
+            normalized.quotation.sqrtFairPX96 !== snapshot.amm.sqrtPX96 ||
+            normalized.quotation.tick !== snapshot.amm.tick
+        ) {
+            throw Errors.simulation(
+                'Stale or mismatched block on marketOnlyQuotation: pre-trade AMM state does not match snapshot',
+                ErrorCode.SIMULATION_FAILED,
+                {
+                    snapshotTick: snapshot.amm.tick,
+                    quotationTick: normalized.quotation.tick,
+                    snapshotSqrtPX96: snapshot.amm.sqrtPX96.toString(),
+                    quotationSqrtFairPX96: normalized.quotation.sqrtFairPX96.toString(),
+                }
+            );
+        }
+
+        return normalized;
+    }
 }
 
 /**
- * Simulation result for CrossLimitOrderInput.
- *
- * Contains parameters and simulation results for both legs:
- * - Market leg: tradeParam and tradeSimulation
- * - Limit leg: placeParam and placeSimulation
- *
- * To derive aggregated values:
- * - `totalMarginRequired`: `tradeParam.amount + placeParam.amount`
- * - `totalTradeValueInQuote`: `quotationWithSize.tradeValue + placeSimulation.order.value`
- * - Market base size: `abs(tradeParam.size)`
- * - Limit base size: `abs(placeParam.size)`
+ * Two-leg simulation result for CrossLimitOrderInput.
  */
 export interface CrossLimitOrderSimulation {
+    /** Discriminator (`undefined` or `false` on two-leg simulations) */
+    isMarketOnly?: false;
     /** Parameters for the market leg trade */
     tradeParam: TradeParam;
     /** Simulation result for the market leg trade */
@@ -216,3 +393,21 @@ export interface CrossLimitOrderSimulation {
     /** Simulation result for the limit leg order */
     placeSimulation: PlaceSimulation;
 }
+
+/**
+ * Single-leg market-only simulation result when `allowMarketOnly: true` and `baseQuantity <= sizeToTarget`.
+ */
+export interface CrossLimitOrderMarketOnlySimulation {
+    /** Discriminator (`true` on single-leg market-only simulations) */
+    isMarketOnly: true;
+    /** Parameters for the single-leg market trade */
+    tradeParam: TradeParam;
+    /** Simulation result for the single-leg market trade */
+    tradeSimulation: TradeSimulation;
+    /** Exact same-block quotation used for the single-leg market trade */
+    marketQuotation: QuotationWithSize;
+    placeParam?: undefined;
+    placeSimulation?: undefined;
+}
+
+export type CrossLimitOrderResult = CrossLimitOrderSimulation | CrossLimitOrderMarketOnlySimulation;

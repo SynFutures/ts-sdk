@@ -26,8 +26,8 @@ function tradeInputs(scenario: (typeof scenarios.trades)[number]) {
     };
 }
 
-// The 3x fixture needs one unit of margin plus 3 wei: tick-zero price rounds
-// conservatively to WAD + 1, and the trade size is three base units.
+// The 3x fixture has 3 wei WAD slippage cushion on a 6-decimal quote token (USDM),
+// which `LibAccount.pullMargin` rounds up to one whole atom (1e12 WAD wei = 1.000001 USDM).
 describe('trade simulations with offline numerical fixtures', () => {
     test.each(scenarios.trades)('$name', (scenario) => {
         const snapshot = parseOnchainContext(scenario.context);

@@ -32,25 +32,36 @@ export class AdjustInput {
 
     /**
      * Simulate adjusting margin or leverage with full validation and parameter conversion.
-     * Handles all validation, parameter conversion, and simulation in one call.
-     *
-     * Mode 1 (Margin adjustment): When `amount` and `transferIn` are provided, adjusts margin by the specified amount.
-     * Mode 2 (Leverage adjustment): When `amount` is omitted, adjusts margin to achieve `userSetting.leverage`.
-     *
-     * @param snapshot - Pair snapshot (must include portfolio, amm, and priceData.markPrice)
-     * @param userSetting - User settings (leverage, deadline, etc.)
-     * @returns Tuple of [validated AdjustParam, simulation result]
+     * Matches `Oyster.trade(..., size = 0, ...)` -> `LibAmm.updatePerpetual` + `Oyster.adjust`:
+     * - Enforces `PositionNotExist` when `position.size === 0n`
+     * - Advances AMM funding indices via `snapshot.updateAmmFundingIndex()`
+     * - Realizes accrued funding fee (for perpetuals) and social loss onto `postPosition`
+     * - Rounds positive deposits up to whole quote-token atoms via `LibAccount.pullMargin`
+     * - Enforces `ForbidNegativeAdjust` and `maxWithdrawableMargin` on negative adjustments
      */
     simulate(snapshot: PairSnapshot, userSetting: UserSetting): [AdjustParam, AdjustSimulation] {
-        const { instrumentSetting, amm, portfolio } = snapshot;
+        const { instrumentSetting, portfolio } = snapshot;
         const markPrice = snapshot.priceData.markPrice;
-        const position = Position.ensureInstance(portfolio.position);
+        const initialPosition = Position.ensureInstance(portfolio.position);
 
         // Check if instrument is tradable
         const tradability = snapshot.isTradable();
         if (!tradability.tradable) {
             throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
         }
+
+        // Oyster.adjust (Oyster.sol:467): `if (pic.size == 0) revert PositionNotExist();`
+        if (initialPosition.size === ZERO) {
+            throw Errors.simulation('PositionNotExist: no open position to adjust', ErrorCode.MISSING_POSITION);
+        }
+
+        // Oyster.trade (Oyster.sol:320): advance AMM perpetual funding before realizing onto position
+        const updatedAmm = snapshot.updateAmmFundingIndex();
+        const { position: realizedPosition } = initialPosition.realize(updatedAmm);
+        const updatedSnapshot = snapshot.with({
+            amm: updatedAmm,
+            portfolio: { ...portfolio, position: realizedPosition },
+        });
 
         const imr = instrumentSetting.initialMarginRatio;
 
@@ -63,29 +74,36 @@ export class AdjustInput {
                     amount: this.amount.toString(),
                 });
             }
-            // transferIn is guaranteed to be defined when amount is provided (validated in constructor)
-            marginDelta = this.transferIn ? this.amount : -this.amount;
-
-            if (!this.transferIn) {
-                this.validateWithdrawal(snapshot, position, marginDelta);
+            if (this.transferIn) {
+                marginDelta = instrumentSetting.roundUpMarginPull(this.amount);
+            } else {
+                marginDelta = -this.amount;
+                this.validateWithdrawal(updatedSnapshot, realizedPosition, marginDelta);
             }
         } else {
             // Mode 2: Leverage adjustment
             userSetting.validateLeverage(instrumentSetting.maxLeverage);
 
-            // Check if leverage adjustment is feasible
-            if (!position.canAdjustToLeverage(userSetting.leverage, amm, markPrice, imr)) {
-                throw Errors.simulation('Cannot adjust to target leverage', ErrorCode.SIMULATION_FAILED);
-            }
+            const rawDelta = realizedPosition.transferAmountFromTargetLeverage(
+                updatedAmm,
+                userSetting.leverage,
+                markPrice
+            );
 
-            marginDelta = position.transferAmountFromTargetLeverage(amm, userSetting.leverage, markPrice);
-
-            if (marginDelta < ZERO && position.size !== ZERO) {
-                this.validateWithdrawal(snapshot, position, marginDelta, 'leverage adjustment');
+            if (rawDelta < ZERO) {
+                // Check ForbidNegativeAdjust first, matching Oyster.adjust (Oyster.sol:475-476)
+                updatedSnapshot.validateNegativeAdjustFairDeviation();
+                if (!realizedPosition.canAdjustToLeverage(userSetting.leverage, updatedAmm, markPrice, imr)) {
+                    throw Errors.simulation('Cannot adjust to target leverage', ErrorCode.SIMULATION_FAILED);
+                }
+                this.validateWithdrawal(updatedSnapshot, realizedPosition, rawDelta, 'leverage adjustment');
+                marginDelta = rawDelta;
+            } else {
+                marginDelta = rawDelta > ZERO ? instrumentSetting.roundUpMarginPull(rawDelta) : ZERO;
             }
         }
 
-        const postPosition = position.withBalanceDelta(marginDelta);
+        const postPosition = realizedPosition.withBalanceDelta(marginDelta);
 
         const adjustParam: AdjustParam = {
             expiry: snapshot.expiry,
@@ -101,8 +119,7 @@ export class AdjustInput {
     }
 
     /**
-     * Validate withdrawal amount against maximum withdrawable margin.
-     * Throws if withdrawal exceeds limits.
+     * Validate withdrawal amount against fair-mark deviation (`ForbidNegativeAdjust`) and maximum withdrawable margin.
      */
     private validateWithdrawal(
         snapshot: PairSnapshot,
@@ -110,11 +127,7 @@ export class AdjustInput {
         marginDelta: bigint,
         context: string = 'margin adjustment'
     ): void {
-        // Check if withdrawal is allowed (fair price deviation check)
-        const withdrawalCheck = snapshot.isWithdrawalAllowed();
-        if (!withdrawalCheck.allowed) {
-            throw Errors.validation(withdrawalCheck.reason || 'Withdrawal not allowed', ErrorCode.INVALID_PARAM);
-        }
+        snapshot.validateNegativeAdjustFairDeviation();
 
         if (position.size !== ZERO) {
             const maxWithdrawable = snapshot.getMaxWithdrawableMargin();
