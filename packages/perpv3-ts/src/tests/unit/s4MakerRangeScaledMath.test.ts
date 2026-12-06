@@ -1,8 +1,9 @@
 import { zeroAddress, type Address } from 'viem';
 import { AddInput, RemoveInput } from '../../actions/range';
 import { BatchOrderSizeDistribution, ScaledLimitOrderInput } from '../../actions/scaledLimitOrder';
-import { MAX_SQRT_RATIO, MAX_TICK, MIN_SQRT_RATIO, MIN_TICK, Q96, WAD } from '../../constants';
+import { MAX_SQRT_RATIO, MAX_TICK, MAX_UINT_128, MIN_SQRT_RATIO, MIN_TICK, Q96, WAD } from '../../constants';
 import {
+    abs,
     MAX_PRICE_WAD,
     MIN_PRICE_WAD,
     mulDiv,
@@ -22,6 +23,7 @@ import {
 } from '../../math';
 import {
     Condition,
+    ErrorCode,
     MAX_ORDER_OR_RANGE,
     Order,
     PairSnapshot,
@@ -174,6 +176,12 @@ describe('S4.3 math.ts contract-exact LibMath vs display round-trip helpers', ()
             expect(sqrtX96ToDisplayWad(tickToSqrtX96(tick))).toBe(displayWad);
         }
     );
+
+    it('caps the display price at MAX_PRICE_WAD for MAX_TICK', () => {
+        expect(sqrtX96ToDisplayWad(MAX_SQRT_RATIO)).toBe(MAX_PRICE_WAD);
+        expect(tickToDisplayWad(MAX_TICK)).toBe(MAX_PRICE_WAD);
+        expect(wadToTick(MAX_PRICE_WAD)).toBe(MAX_TICK - 1);
+    });
 });
 
 describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveInput', () => {
@@ -258,10 +266,10 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
         const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
 
         // 1. TICK_DELTA_MAX = 16096
-        expect(() => new AddInput(TRADER, 500n * WAD, -16100, 1000).simulate(snapshot, userSetting)).toThrow(
+        expect(() => new AddInput(TRADER, 500n * WAD, -16150, 1000).simulate(snapshot, userSetting)).toThrow(
             `AddInvalidTickDelta`
         );
-        expect(() => new AddInput(TRADER, 500n * WAD, -1000, 16100).simulate(snapshot, userSetting)).toThrow(
+        expect(() => new AddInput(TRADER, 500n * WAD, -1000, 16150).simulate(snapshot, userSetting)).toThrow(
             `AddInvalidTickDelta`
         );
         // Right below TICK_DELTA_MAX (16050 aligned to 50) succeeds with sufficient margin
@@ -312,6 +320,59 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
         expect(() => new AddInput(TRADER, exactMinMargin, -3000, 3000).simulate(fullSnap, userSetting)).toThrow(
             'RangeFull'
         );
+    });
+
+    it.each([
+        { ammTick: 3, tickLower: -16100, tickUpper: 16100, lowerTick: -16100, upperTick: 16100 },
+        { ammTick: -3, tickLower: -16100, tickUpper: 16100, lowerTick: -16100, upperTick: 16100 },
+        { ammTick: 17147, tickLower: 1051, tickUpper: 33249, lowerTick: 1050, upperTick: 33250 },
+        { ammTick: -17147, tickLower: -33249, tickUpper: -1051, lowerTick: -33250, upperTick: -1050 },
+    ])('rounds capped calldata deltas outward at AMM tick $ammTick', (testCase) => {
+        const { ammTick, tickLower, tickUpper, lowerTick, upperTick } = testCase;
+        const snapshot = buildS4Snapshot({ ammTick });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const [param, simulation] = new AddInput(TRADER, 1000n * WAD, tickLower, tickUpper).simulate(
+            snapshot,
+            userSetting
+        );
+
+        expect(param.tickDeltaLower).toBe(TICK_DELTA_MAX);
+        expect(param.tickDeltaUpper).toBe(TICK_DELTA_MAX);
+        const { rangeSpacing } = snapshot.instrumentSetting;
+        expect(Math.floor((ammTick - param.tickDeltaLower) / rangeSpacing) * rangeSpacing).toBe(lowerTick);
+        expect(Math.ceil((ammTick + param.tickDeltaUpper) / rangeSpacing) * rangeSpacing).toBe(upperTick);
+        expect(simulation.range.tickLower).toBe(lowerTick);
+        expect(simulation.range.tickUpper).toBe(upperTick);
+    });
+
+    it.each([
+        { ammTick: 4, tickLower: -1000, tickUpper: 16150 },
+        { ammTick: -4, tickLower: -16150, tickUpper: 1000 },
+        { ammTick: 2, tickLower: -950, tickUpper: 1000 },
+        { ammTick: -2, tickLower: -1000, tickUpper: 950 },
+        { ammTick: 0, tickLower: 0, tickUpper: 1000 },
+        { ammTick: 0, tickLower: -1000, tickUpper: 0 },
+    ])(
+        'rejects unreachable edges [$tickLower, $tickUpper] at AMM tick $ammTick',
+        ({ ammTick, tickLower, tickUpper }) => {
+            const snapshot = buildS4Snapshot({ ammTick });
+            const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+            expect(() =>
+                new AddInput(TRADER, 1000n * WAD, tickLower, tickUpper).simulate(snapshot, userSetting)
+            ).toThrow('AddInvalidTickDelta');
+        }
+    );
+
+    it.each([3, -3])('accepts an aligned LP edge at the minimum delta at AMM tick %i', (ammTick) => {
+        const snapshot = buildS4Snapshot({ ammTick });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const lowerTick = ammTick > 0 ? -950 : -1000;
+        const upperTick = ammTick < 0 ? 950 : 1000;
+        const [{ tickDeltaLower, tickDeltaUpper }] = new AddInput(TRADER, 1000n * WAD, lowerTick, upperTick).simulate(
+            snapshot,
+            userSetting
+        );
+        expect(Math.min(tickDeltaLower, tickDeltaUpper)).toBe(snapshot.instrumentSetting.minTickDelta);
     });
 
     it('advances AMM funding and realizes funding + socialLoss on existing position in RemoveInput, enforcing PositionBankrupt', () => {
@@ -375,9 +436,55 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
             'PositionBankrupt'
         );
     });
+
+    it('rejects a missing mark before advancing perpetual funding on remove', () => {
+        const snapshot = buildS4Snapshot({
+            markPrice: 0n,
+            blockTimestamp: 1_700_000_000 + 8 * 3600,
+            ammOverrides: { openInterests: 50n * WAD },
+            portfolio: {
+                ...PairSnapshot.emptyPortfolio(),
+                position: new Position(20n * WAD, 2n * WAD, 2n * WAD, 0n, 0n),
+                rids: [Range.packKey(-1000, 1000)],
+                ranges: [new Range(50n * WAD, 0n, 10n * WAD, Q96, -1000, 1000)],
+            },
+        });
+        const updateFunding = jest.spyOn(snapshot, 'updateAmmFundingIndex');
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+
+        expect(() => new RemoveInput(TRADER, -1000, 1000).simulate(snapshot, userSetting)).toThrow(
+            expect.objectContaining({
+                name: 'SimulationError',
+                message: 'Mark price unavailable',
+                code: ErrorCode.MISSING_MARK_PRICE,
+            })
+        );
+        expect(updateFunding).not.toHaveBeenCalled();
+    });
 });
 
 describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequential evolution & batchPlaceParam', () => {
+    it('round-trips aligned display prices through InstrumentSetting and scaled order placement', () => {
+        const snapshot = buildS4Snapshot({ ammTick: 0, orderSpacing: 1 });
+        const { instrumentSetting } = snapshot;
+        const target = instrumentSetting.alignLimitOrderTargetTick(1);
+        expect(wadToTick(tickToWad(1))).toBe(0);
+        expect(target).toEqual({ alignedTick: 1, alignedPrice: tickToDisplayWad(1) });
+        expect(instrumentSetting.alignLimitOrderTargetPrice(target.alignedPrice)).toEqual(target);
+
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const result = new ScaledLimitOrderInput(
+            TRADER,
+            Side.SHORT,
+            100n * WAD,
+            { pricesWad: [target.alignedPrice, tickToDisplayWad(2)] },
+            BatchOrderSizeDistribution.FLAT
+        ).simulate(snapshot, userSetting);
+        expect(result.failures).toEqual([]);
+        expect(result.batchPlaceParam.ticks).toEqual([1, 2]);
+        expect(result.orders[0]?.param.tick).toBe(1);
+    });
+
     it('matches Broker.calcBatchPlaceOrders wmulInt sizing, ignores markPriceBufferInBps, and returns exact batchPlaceParam', () => {
         // Choose baseQuantity = 10_000_000_000_000_000_007n across 3 FLAT orders (ratios [3333, 3333, 3334]):
         // 10_000_000_000_000_000_007 * 3333 = ...23331 => / 10000 floor = ...002, whereas wmulInt (+5000 / 10000) = ...002;
@@ -469,24 +576,24 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         expect(dupResult.batchPlaceParam.ticks).toEqual([-20, -20, -10]);
         expect(dupResult.batchPlaceParam.ratios).toEqual([3333, 3333, 3334]);
 
-        // 2. Starting with 29 orders: level 0 (30th order) succeeds, level 1 (31st order) fails OrderFull
+        // 2. One filled order frees its tick while all 29 orders still count toward capacity.
         const nearFullSnapshot = dupSnapshot.with({
             portfolio: {
                 ...PairSnapshot.emptyPortfolio(),
                 oids: existing29Oids,
                 orders: existing29Orders,
-                ordersTaken: existing29Oids.map(() => 0n),
+                ordersTaken: existing29Orders.map((order, index) => (index === 0 ? order.size : 0n)),
             },
         });
         const nearFullResult = new ScaledLimitOrderInput(
             TRADER,
             Side.LONG,
             6n * WAD,
-            { ticks: [-20, -10] },
+            { ticks: [existing29Orders[0].tick, -10] },
             BatchOrderSizeDistribution.FLAT
         ).simulate(nearFullSnapshot, setting);
 
-        expect(nearFullResult.orders[0]).not.toBeNull();
+        expect(nearFullResult.orders[0]?.param.tick).toBe(existing29Orders[0].tick);
         expect(nearFullResult.orders[1]).toBeNull();
         expect(nearFullResult.failures).toEqual([
             expect.objectContaining({
@@ -495,5 +602,96 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
                 reason: expect.stringContaining('OrderFull'),
             }),
         ]);
+    });
+
+    it.each([0n, -WAD])('rejects an occupied current nonce with taken size %s', (taken) => {
+        const tick = 5;
+        const size = -2n * WAD;
+        const snapshot = buildS4Snapshot({
+            minMarginAmount: 0n,
+            portfolio: {
+                ...PairSnapshot.emptyPortfolio(),
+                oids: [Order.packKey(tick, 1), Order.packKey(tick, 2)],
+                orders: [new Order(WAD, size, tick, 1), new Order(WAD, size, tick, 2)],
+                ordersTaken: [size, taken],
+            },
+        });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const result = new ScaledLimitOrderInput(
+            TRADER,
+            Side.SHORT,
+            10n * WAD,
+            { ticks: [tick, 10] },
+            BatchOrderSizeDistribution.FLAT
+        ).simulate(snapshot, userSetting);
+
+        expect(result.orders[0]).toBeNull();
+        expect(result.orders[1]?.param.tick).toBe(10);
+        expect(result.failures).toEqual([{ index: 0, tick, reason: expect.stringContaining('OrderOccupied') }]);
+    });
+
+    it.each([0n, -1n])('rejects unavailable batch mark price %s with a simulation error', (markPrice) => {
+        const snapshot = buildS4Snapshot({ markPrice });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const input = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            10n * WAD,
+            { ticks: [-10, -5] },
+            BatchOrderSizeDistribution.FLAT
+        );
+
+        expect(() => input.simulate(snapshot, userSetting)).toThrow(
+            expect.objectContaining({
+                name: 'SimulationError',
+                message: 'Mark price unavailable',
+                code: ErrorCode.MISSING_MARK_PRICE,
+            })
+        );
+    });
+
+    it('rejects the whole batch when a later level has a uint128 margin overflow', () => {
+        const ammTick = 300_000;
+        const snapshot = buildS4Snapshot({ ammTick, orderSpacing: 1, decimals: 18 });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: WAD });
+        const targetSize = (MAX_UINT_128 * WAD) / snapshot.priceData.markPrice;
+        const simulate = (baseQuantity: bigint) =>
+            new ScaledLimitOrderInput(
+                TRADER,
+                Side.SHORT,
+                baseQuantity,
+                { ticks: [ammTick + 1, ammTick + 2] },
+                BatchOrderSizeDistribution.UPPER
+            ).simulate(snapshot, userSetting);
+
+        expect(simulate(targetSize).failures).toEqual([]);
+        expect(() => simulate(2n * targetSize)).toThrow(
+            expect.objectContaining({
+                name: 'SimulationError',
+                code: ErrorCode.OVERFLOW,
+                details: expect.objectContaining({ index: 1 }),
+            })
+        );
+    });
+
+    it.each([0n, 1_000_000_000_000_000n])('inverts half-up order sizing at minimum margin %s', (minMarginAmount) => {
+        const snapshot = buildS4Snapshot({ minMarginAmount, decimals: 18 });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const { minBase, batchPlaceParam } = new ScaledLimitOrderInput(
+            TRADER,
+            Side.SHORT,
+            10n * WAD,
+            { ticks: [5, 10, 15] },
+            BatchOrderSizeDistribution.FLAT
+        ).simulate(snapshot, userSetting);
+        const targets = batchPlaceParam.ticks.map((tick) => {
+            const minSize = snapshot.instrumentSetting.minOrderSizeAtTick(tick);
+            return minSize > 1n ? minSize : 1n;
+        });
+        const failsMinimum = (total: bigint) =>
+            batchPlaceParam.ratios.some((ratio, i) => abs(wmulInt(-total, ratioToWad(ratio))) < targets[i]);
+
+        expect(failsMinimum(minBase)).toBe(false);
+        expect(failsMinimum(minBase - 1n)).toBe(true);
     });
 });

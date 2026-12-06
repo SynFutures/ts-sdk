@@ -1,7 +1,7 @@
 import { zeroAddress, type Address } from 'viem';
 import onchainFixture from '../fixtures/simulation-context.json';
 import { parseOnchainContext } from '../helpers/snapshotFixture';
-import { abs, wmulDown, ratioToWad, wadToSqrtX96 } from '../../math';
+import { abs, max, wmulDown, wmulInt, ratioToWad, wadToSqrtX96 } from '../../math';
 import { WAD } from '../../constants';
 import {
     InstrumentSetting,
@@ -384,7 +384,7 @@ describe('simulatePlace', () => {
 // ============================================================================
 
 describe('ScaledLimitOrderInput.simulate', () => {
-    it('reports a usable, minimal quantity when every allocation rounds to zero', () => {
+    it('reports the minimum quantity when every allocation is below its minimum', () => {
         const { onchainContext } = buildContext();
         const ticks = [FIXTURE_TICK - ORDER_TICK_OFFSET * 2, FIXTURE_TICK - ORDER_TICK_OFFSET];
         const settings = new UserSetting({ deadlineSeconds: 300, slippageBps: 50, leverageWad: 3n * WAD });
@@ -399,11 +399,12 @@ describe('ScaledLimitOrderInput.simulate', () => {
         const dust = simulate(1n);
         expect(dust.orders).toEqual([null, null]);
         expect(dust.failures.map((f) => f.index)).toEqual([0, 1]);
-        const ratios = [3333n, 6667n];
+        const { ratios } = dust.batchPlaceParam;
         const minima = ticks.map((tick) =>
             onchainContext.instrumentSetting.minOrderSizeAtTick(onchainContext.instrumentSetting.alignOrderTick(tick))
         );
-        const fits = (amount: bigint) => minima.every((size, i) => (amount * ratios[i]) / 10000n >= size);
+        const fits = (amount: bigint) =>
+            minima.every((size, i) => wmulInt(amount, ratioToWad(ratios[i])) >= max(1n, size));
         expect(fits(dust.minBase)).toBe(true);
         expect(fits(dust.minBase - 1n)).toBe(false);
         expect(simulate(dust.minBase).minBase).toBe(dust.minBase);

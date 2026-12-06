@@ -1,5 +1,5 @@
 import type { Address } from 'viem';
-import { ZERO } from '../constants';
+import { MAX_TICK, MIN_TICK, ZERO } from '../constants';
 import {
     Errors,
     ErrorCode,
@@ -103,36 +103,39 @@ export class AddInput {
             });
         }
 
-        // Validate range tick pair (includes bounds, spacing, side constraints, and minTickDelta)
-        if (!instrumentSetting.isRangeTickPairValid(this.tickLower, this.tickUpper, ammForAdd.tick)) {
+        const lowerTick = instrumentSetting.alignRangeTickLower(this.tickLower);
+        const upperTick = instrumentSetting.alignRangeTickUpper(this.tickUpper);
+        const ammTick = ammForAdd.tick;
+        if (
+            !Number.isInteger(this.tickLower) ||
+            !Number.isInteger(this.tickUpper) ||
+            this.tickLower >= this.tickUpper ||
+            lowerTick < MIN_TICK ||
+            upperTick > MAX_TICK
+        ) {
             throw Errors.validation('Invalid range tick pair', ErrorCode.INVALID_TICK, {
                 tickLower: this.tickLower,
                 tickUpper: this.tickUpper,
-                ammTick: ammForAdd.tick,
+                ammTick,
             });
         }
 
-        // Align ticks to range spacing
-        const upperTick = instrumentSetting.alignRangeTickUpper(this.tickUpper);
-        const lowerTick = instrumentSetting.alignRangeTickLower(this.tickLower);
-
-        const tickDeltaLower = ammForAdd.tick - lowerTick;
-        const tickDeltaUpper = upperTick - ammForAdd.tick;
+        // Liquidity.add floors the lower tick and ceils the upper tick after validating calldata deltas.
+        // Each aligned distance is the largest delta that can reach its edge, so a smaller cap can still round to it.
+        const { minTickDelta } = instrumentSetting;
+        const tickDeltaLower = Math.min(ammTick - lowerTick, TICK_DELTA_MAX);
+        const tickDeltaUpper = Math.min(upperTick - ammTick, TICK_DELTA_MAX);
+        const effectiveTickDeltaLower = tickDeltaLower === 0 ? tickDeltaUpper : tickDeltaLower;
         if (
-            tickDeltaLower < instrumentSetting.minTickDelta ||
-            tickDeltaUpper < instrumentSetting.minTickDelta ||
-            tickDeltaLower > TICK_DELTA_MAX ||
-            tickDeltaUpper > TICK_DELTA_MAX
+            effectiveTickDeltaLower < minTickDelta ||
+            tickDeltaUpper < minTickDelta ||
+            instrumentSetting.alignRangeTickLower(ammTick - effectiveTickDeltaLower) !== lowerTick ||
+            instrumentSetting.alignRangeTickUpper(ammTick + tickDeltaUpper) !== upperTick
         ) {
             throw Errors.validation(
-                `AddInvalidTickDelta: tick deltas (${tickDeltaLower}, ${tickDeltaUpper}) must be within [${instrumentSetting.minTickDelta}, ${TICK_DELTA_MAX}]`,
+                `AddInvalidTickDelta: no tick deltas in [${minTickDelta}, ${TICK_DELTA_MAX}] align to [${lowerTick}, ${upperTick}]`,
                 ErrorCode.INVALID_TICK,
-                {
-                    tickDeltaLower,
-                    tickDeltaUpper,
-                    minTickDelta: instrumentSetting.minTickDelta,
-                    maxTickDelta: TICK_DELTA_MAX,
-                }
+                { ammTick, lowerTick, upperTick, minTickDelta, maxTickDelta: TICK_DELTA_MAX }
             );
         }
 
@@ -274,7 +277,10 @@ export class RemoveInput {
             );
         }
 
-        // Liquidity.remove (Liquidity.sol:114-117): advance AMM perpetual funding first
+        // Liquidity.remove reads the oracle directly before updating perpetual funding.
+        if (snapshot.priceData.markPrice <= ZERO) {
+            throw Errors.simulation('Mark price unavailable', ErrorCode.MISSING_MARK_PRICE);
+        }
         const updatedAmm = snapshot.updateAmmFundingIndex();
         const plainRange = foundRange as {
             liquidity: bigint;

@@ -237,8 +237,10 @@ export function wadToSqrtX96(price: bigint): bigint {
 }
 
 /**
- * Display/UI helper that adds 1 wei WAD when `sqrtX96ToWad(sqrtPX96)` rounds below `sqrtPX96`,
- * preserving tick round-trips (`wadToTick(tickToDisplayWad(tick)) === tick`).
+ * Adds 1 WAD wei if the inverse conversion would otherwise fall below the input sqrt price.
+ * At `MAX_SQRT_RATIO` (`MAX_TICK`, 443636), the display price is capped at `MAX_PRICE_WAD`
+ * because adding 1 wei would exceed the contract bound in `wadToSqrtX96`.
+ * `wadToTick(MAX_PRICE_WAD)` returns `MAX_TICK - 1`.
  */
 export function sqrtX96ToDisplayWad(sqrtPX96: bigint): bigint {
     const wad = sqrtX96ToWad(sqrtPX96);
@@ -341,6 +343,10 @@ export function tickToWad(tick: number): bigint {
     return sqrtX96ToWad(tickToSqrtX96(tick));
 }
 
+/**
+ * Returns a WAD price that round-trips through `wadToTick` for ticks below `MAX_TICK`.
+ * For `MAX_TICK` (443636), returns `MAX_PRICE_WAD`, which maps to `MAX_TICK - 1`.
+ */
 export function tickToDisplayWad(tick: number): bigint {
     return sqrtX96ToDisplayWad(tickToSqrtX96(tick));
 }

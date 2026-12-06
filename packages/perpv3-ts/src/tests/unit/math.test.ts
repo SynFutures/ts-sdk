@@ -380,7 +380,7 @@ describe('math.ts', () => {
             const instrumentSetting = createMockInstrumentSetting();
             const result = instrumentSetting.alignLimitOrderTargetPrice(price);
             expect(result.alignedTick).toBe(345);
-            expect(result.alignedPrice).toBe(1035100242945683023n);
+            expect(result.alignedPrice).toBe(1035100242945683024n);
         });
 
         test('wad/sqrt conversions with specific values', () => {

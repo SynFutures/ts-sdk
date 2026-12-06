@@ -2,8 +2,8 @@
 '@synfutures/perpv3-ts': patch
 ---
 
-Align LP range, scaled limit order (`batchPlace`), and `LibMath` conversions with on-chain contracts:
+Align LP range and scaled limit order simulations with on-chain behavior.
 
-- Separate contract-exact `sqrtX96ToWad`, `wadToSqrtX96` (`MAX_PRICE_WAD` bound + single `mulDiv` before `sqrt`), and `sqrtX96ToTick` (`<= MAX_SQRT_RATIO`) from display round-trip helpers (`sqrtX96ToDisplayWad`, `tickToDisplayWad`).
-- Use signed `wmulInt` without unconditional `- 1n` in `Range.toPosition`, enforce asymmetric `Range.minMargin` across both `tickLower` and `tickUpper` with quote-decimal rounding and forward `calcEntryDelta` verification, and enforce `updateAmmFundingIndex`, `TICK_DELTA_MAX (16096)`, `RangeOccupied`, `RangeFull (30)`, `AddTrivial`, and `RemoveInput` funding/socialLoss realization + `PositionBankrupt`.
-- Align `ScaledLimitOrderInput.simulate` with `Broker.calcBatchPlaceOrders` (`wmulInt` sizing, no mark-price buffer, `pullMargin` atom rounding) and `Instrument._batchPlace` sequential `try/catch` evolution (`OrderOccupied`, `OrderFull (30)`), returning the exact `batchPlaceParam` payload for signing.
+- Keep contract-exact `LibMath` conversions for sizing and use display prices for aligned limit order targets. Display prices round-trip through `wadToTick` except at `MAX_TICK`, where `MAX_PRICE_WAD` maps to `MAX_TICK - 1`.
+- Verify LP calldata deltas against the `16096` cap before outward range alignment. `Range` uses signed position math and checks both edges when computing minimum margin. Removing liquidity rejects an unavailable mark price before applying funding and social loss.
+- Simulate batch orders with contract margin sizing and check all margins for `uint128` overflow before previewing individual placements. Reject unavailable mark prices, count filled but unclaimed orders toward the 30-slot cap, and let a new nonce reuse their ticks. Compute `minBase` from half-up size rounding and return the exact `batchPlaceParam` for signing.

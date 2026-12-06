@@ -1,19 +1,6 @@
 import type { Address } from 'viem';
-import {
-    abs,
-    max,
-    mulDivRoundingUp,
-    ratioToWad,
-    sqrtX96ToWad,
-    tickToWad,
-    wadToTick,
-    wdiv,
-    wdivUp,
-    wmul,
-    wmulInt,
-    wmulUp,
-} from '../math';
-import { MAX_BATCH_ORDER_COUNT, MIN_BATCH_ORDER_COUNT, RATIO_BASE, ZERO } from '../constants';
+import { abs, max, ratioToWad, sqrtX96ToWad, tickToWad, wadToTick, wdiv, wdivUp, wmul, wmulInt, wmulUp } from '../math';
+import { MAX_BATCH_ORDER_COUNT, MAX_UINT_128, MIN_BATCH_ORDER_COUNT, RATIO_BASE, WAD, ZERO } from '../constants';
 import {
     Errors,
     ErrorCode,
@@ -92,10 +79,9 @@ export class ScaledLimitOrderInput {
      * Simulate `Instrument.batchPlace` with exact `Broker.calcBatchPlaceOrders` + `Broker.place` parity:
      * - Upfront tradability / `placePaused` / `DORMANT` check matching `Instrument.batchPlace`
      * - `sizes[i] = wmulInt(signedSize, ratioToWad(ratios[i]))` (`Broker.sol:91`)
-     * - `amounts[i] = wdivUp(wmulUp(max(markPrice, wadPrice), abs(sizes[i])), leverage)` with NO mark-price buffer (`Broker.sol:92`)
-     *   followed by `LibAccount.pullMargin` quote-token atom rounding (`Broker.sol:54`)
-     * - Sequential account evolution across `try Broker.place(...) catch {}` (`OrderOccupied` on duplicate ticks,
-     *   `OrderFull` once total open orders reach `MAX_ORDER_OR_RANGE = 30`)
+     * - Checks the `uint128` margin computed by `Broker.calcBatchPlaceOrders` before any level is placed.
+     * - Applies `LibAccount.pullMargin` quote-token atom rounding during each level's placement.
+     * - Tracks occupied current order slots and counts all unclaimed orders toward `MAX_ORDER_OR_RANGE = 30`.
      * - Returns exact `batchPlaceParam` (`expiry`, `ticks`, `ratios`, `size`, `leverage`, `deadline`) for signing
      */
     simulate(snapshot: PairSnapshot, userSetting: UserSetting): ScaledLimitOrderSimulation {
@@ -108,6 +94,11 @@ export class ScaledLimitOrderInput {
         const tradability = snapshot.isOrderPlacementTradable();
         if (!tradability.tradable) {
             throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
+        }
+
+        const { markPrice } = priceData;
+        if (markPrice <= ZERO) {
+            throw Errors.simulation('Mark price unavailable', ErrorCode.MISSING_MARK_PRICE);
         }
 
         const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
@@ -127,24 +118,40 @@ export class ScaledLimitOrderInput {
             deadline,
         };
 
-        const markPrice = priceData.markPrice;
+        // Broker.calcBatchPlaceOrders computes and casts margins before Instrument can catch individual placement failures.
+        const levels = alignedTicks.map((tick, index) => {
+            const ratio = ratios[index];
+            const signedPortionSize = wmulInt(signedTotalSize, ratioToWad(ratio));
+            const absPortionSize = abs(signedPortionSize);
+            const marginPrice = max(markPrice, tickToWad(tick));
+            const rawAmount = wdivUp(wmulUp(marginPrice, absPortionSize), userSetting.leverage);
+            if (rawAmount > MAX_UINT_128) {
+                throw Errors.simulation('Batch order margin exceeds uint128', ErrorCode.OVERFLOW, {
+                    index,
+                    tick,
+                    amount: rawAmount.toString(),
+                });
+            }
+            return { tick, ratio, signedPortionSize, absPortionSize, marginPrice, rawAmount };
+        });
+
         const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
         const imrWad = ratioToWad(instrumentSetting.imr);
         const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
 
-        // Evolving account order state across Instrument._batchPlace `try Broker.place(...) catch {}`
-        const occupiedTicks = new Set<number>(snapshot.getOccupiedLimitOrderTicks());
+        // A fully taken order belongs to a previous pearl nonce and still consumes a portfolio slot.
+        const occupiedTicks = new Set(
+            snapshot.getAvailableOrders().map(({ orderId }) => Order.unpackKey(orderId).tick)
+        );
         let orderCount = snapshot.portfolio.oids.length;
 
         const orders: (ScaledOrderDetail | null)[] = [];
         const failures: ScaledLimitOrderSimulation['failures'] = [];
 
-        for (let i = 0; i < alignedTicks.length; i++) {
-            const tick = alignedTicks[i];
-            const ratio = ratios[i];
-            const signedPortionSize = wmulInt(signedTotalSize, ratioToWad(ratio));
-            const absPortionSize = abs(signedPortionSize);
-
+        for (const [
+            i,
+            { tick, ratio, signedPortionSize, absPortionSize, marginPrice, rawAmount },
+        ] of levels.entries()) {
             if (absPortionSize === ZERO) {
                 failures.push({ index: i, tick, reason: 'Allocated order size rounds to zero' });
                 orders.push(null);
@@ -171,13 +178,11 @@ export class ScaledLimitOrderInput {
                     });
                 }
 
-                // 3. Margin sizing (Broker.sol:92, NO markPriceBufferInBps) + pullMargin rounding (Broker.sol:54)
-                const wadPrice = tickToWad(tick);
-                const rawAmount = wdivUp(wmulUp(max(markPrice, wadPrice), absPortionSize), userSetting.leverage);
+                // 3. Quote-token atom rounding (Broker.sol:54)
                 const pulledAmount = roundUpMarginPull(rawAmount, instrumentSetting.quoteDecimals);
 
                 // 4. IMR check (Broker.sol:58-60)
-                const orderValueForImr = wmul(max(markPrice, wadPrice), absPortionSize);
+                const orderValueForImr = wmul(marginPrice, absPortionSize);
                 const minAmount = wmulUp(orderValueForImr, imrWad);
                 if (pulledAmount < minAmount) {
                     throw Errors.validation(
@@ -244,11 +249,12 @@ export class ScaledLimitOrderInput {
             }
         }
 
-        const minBase = minOrderSizes.reduce(
-            (total, minSize, index) =>
-                max(total, mulDivRoundingUp(max(1n, minSize), BigInt(RATIO_BASE), BigInt(ratios[index]))),
-            ZERO
-        );
+        const minBase = minOrderSizes.reduce((total, minSize, index) => {
+            const ratioWad = ratioToWad(ratios[index]);
+            // Invert half-up rounding for the absolute size of this level.
+            const numerator = max(1n, minSize) * WAD - WAD / 2n;
+            return max(total, (numerator + ratioWad - 1n) / ratioWad);
+        }, ZERO);
         return { orders, failures, minBase, batchPlaceParam };
     }
 

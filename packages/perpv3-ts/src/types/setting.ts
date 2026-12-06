@@ -12,6 +12,7 @@ import {
     RATIO_BASE,
     WAD,
 } from '../constants';
+import { tickToDisplayWad } from '../math';
 import { Errors, ErrorCode } from './error';
 import { Condition, Side, sideSign, type QuoteParam, type Setting } from './contract';
 
@@ -310,7 +311,7 @@ export class InstrumentSetting {
      */
     alignLimitOrderTargetPrice(price: bigint): { alignedTick: number; alignedPrice: bigint } {
         const alignedTick = this.alignOrderTick(wadToTick(price));
-        const alignedPrice = tickToWad(alignedTick);
+        const alignedPrice = tickToDisplayWad(alignedTick);
         return { alignedTick, alignedPrice };
     }
 
@@ -319,7 +320,7 @@ export class InstrumentSetting {
      */
     alignLimitOrderTargetTick(tick: number): { alignedTick: number; alignedPrice: bigint } {
         const alignedTick = this.alignOrderTick(tick);
-        const alignedPrice = tickToWad(alignedTick);
+        const alignedPrice = tickToDisplayWad(alignedTick);
         return { alignedTick, alignedPrice };
     }
 

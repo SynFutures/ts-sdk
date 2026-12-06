@@ -1,61 +1,45 @@
 # PR #69 — Align range, scaled limit order, and LibMath simulations
 
-- Repository: `SynFutures/ts-sdk`
-- PR URL: [PR #69](https://github.com/SynFutures/ts-sdk/pull/69)
-- Branch: `fix/maker-range-scaled-and-math`
-- Base: `main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`)
-- Code commit SHA: `f28a1c48c0ab09ecf9038ade930eb4a564086e55`
-- Examined on: `2026-12-06` (`Asia/Shanghai`)
+- Repository `SynFutures/ts-sdk` [PR #69](https://github.com/SynFutures/ts-sdk/pull/69)
+- Branch `fix/maker-range-scaled-and-math` into `main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`)
+- Tier 1 Round 1 verified against the local `v3-contracts` checkout at `a0133af3`.
 
-## Findings, design reasoning, and scope
+## Findings and design
 
-This single-concern PR (`S4`) aligns maker LP range simulations (`Range`, `AddInput`, `RemoveInput`), scaled limit order batch placement (`ScaledLimitOrderInput`), and `LibMath` conversions (`math.ts`) in `@synfutures/perpv3-ts` with on-chain `Liquidity.sol`, `LibRange.sol`, `Broker.sol`, `Instrument.sol`, and `LibMath.sol`, keeping `src/**` 100% file-disjoint from sibling Wave 1 PRs (`S1`, `S2`, `S3`):
+- **Aligned limit order prices.** `tickToWad` and `wadToTick` follow contract rounding for sizing. Both SDK alignment methods return `tickToDisplayWad(alignedTick)`, so a tick such as 1 survives conversion through a price-based batch at AMM tick 0. At `MAX_TICK` (443636), the display value is capped at `MAX_PRICE_WAD`. That price maps to `MAX_TICK - 1`, and adding another wei exceeds the contract's WAD bound.
+- **LP add.** `Liquidity.add` validates deltas against the IMR minimum and the `16096` cap before it floors the lower edge and ceils the upper edge to range spacing. The aligned edge is the furthest delta that can reach that edge. Cap each delta, replay the contract's alignment, and reject an unreachable range with `AddInvalidTickDelta`. At AMM tick 3, upper tick 16100 requires calldata delta 16096 because tick 16099 rounds to 16100. A distance below the minimum cannot reach the same edge with a larger delta.
+- **LP remove.** The observer returns zero when the oracle read fails. Reject a nonpositive mark before updating funding, then realize the existing position's funding and social loss before combining it with the range position. Keep the signed `Range.toPosition` math and forward-check the minimum margin against both asymmetric range edges.
+- **Scaled limit orders.** Validate mark availability and all raw `uint128` margins before per-level placement. Size each order with half-up `wmulInt` and apply the same rounding in reverse to find `minBase`. Unfilled orders occupy their tick's current nonce. Filled, unclaimed orders still use one of the 30 account slots. Successful placements reserve their tick for the rest of the batch, and `batchPlaceParam` preserves the submitted ticks and ratios.
 
-1. **`Range`, `AddInput`, & `RemoveInput` (`packages/perpv3-ts/src/types/range.ts`, `packages/perpv3-ts/src/actions/range.ts`)**:
-    - `Range.toPosition`: replaces unsigned `wmul(removeDeltaBase - entryDeltaBase, fair)` with signed `wmulInt(size, fair)` (`LibRange.sol:52`), removes the unconditional `- 1n` subtraction on `balance` (`LibRange.sol:53`), and leaves `entryFundingIndex = 0n` on dated futures (`amm.expiry !== PERP_EXPIRY`, `LibRange.sol:56-58`).
-    - `Range.minMargin` & `calcMarginFromLiquidity`: previously only inverted the `tickUpper` constraint with integer floor division, under-estimating minimum margin whenever `tickLower` was closer to `amm.tick` or when integer floor lost 1 liquidity unit. It now inverts both `getLiquidityFromMarginByUpper` and `getLiquidityFromMarginByLower` via `mulDivRoundingUp`, rounds up to whole quote-token atoms (`quoteDecimals`, `LibAccount.pullMargin`), and verifies forward `calcEntryDelta(...).liquidity >= liquidity`.
-    - `AddInput.simulate`: calls `snapshot.updateAmmFundingIndex()` on active AMMs, enforces `TICK_DELTA_MAX = 16096`, `RangeOccupied`, and `RangeFull` (`MAX_ORDER_OR_RANGE = 30`), rounds `marginAmount` up to quote-token atoms, and enforces `AddTrivial` (`liquidity >= instrumentSetting.minLiquidity(amm.sqrtPX96)`).
-    - `RemoveInput.simulate`: calls `snapshot.updateAmmFundingIndex()`, realizes accrued perpetual funding and social loss onto the trader's existing position before combining with `removedPosition`, and enforces `PositionBankrupt` if a closed net position has negative balance.
-2. **Scaled limit order batch placement (`packages/perpv3-ts/src/actions/scaledLimitOrder.ts`)**:
-    - Matches `Broker.calcBatchPlaceOrders` (`Broker.sol:89-93`): uses `wmulInt(signedTotalSize, ratioToWad(ratio))` instead of `(baseQuantity * ratio) / 10000`, sizes margin via `wdivUp(wmulUp(max(markPrice, wadPrice), abs(size)), leverage)` **without** `userSetting.markPriceBufferInBps`, and rounds `pulledAmount` up to quote-token atoms (`Broker.sol:54`).
-    - Matches `Instrument.batchPlace` (`Instrument.sol:462-505`): checks `isOrderPlacementTradable()` upfront, then evolves `occupiedTicks` and `orderCount` sequentially across `try Broker.place(...) catch {}` so duplicate aligned ticks fail subsequent levels with `OrderOccupied` and orders beyond `30` fail with `OrderFull`.
-    - Exposes exact `batchPlaceParam: BatchPlaceParam` (`{ expiry, ticks, ratios, size, leverage, deadline }`) on `ScaledLimitOrderSimulation` so callers sign the exact batch payload without post-preview ratio redistribution.
-3. **Contract-exact `LibMath` vs display helpers (`packages/perpv3-ts/src/math.ts`)**:
-    - `sqrtX96ToWad` removes the legacy `+ 1n` bias (`LibMath.sqrtX96ToWad`, so `tickToWad(0) === WAD`).
-    - `wadToSqrtX96` enforces `0n <= price <= MAX_PRICE_WAD` (`CrazySpot`) and computes `sqrt(mulDiv(price, Q96 * Q96, WAD))` in a single division before `sqrt` (`LibMath.wadToSqrtX96`).
-    - `sqrtX96ToTick` accepts `sqrtRatioX96 === MAX_SQRT_RATIO` (`<= MAX_SQRT_RATIO`, returning `MAX_TICK = 443636` per `LibMath.getTickAtSqrtRatio`).
-    - Exports `sqrtX96ToDisplayWad` and `tickToDisplayWad` for UI/display tick round-trips (`wadToTick(tickToDisplayWad(tick)) === tick`).
-    - _Integration note with sibling PR #67 (`S3`)_: in `packages/perpv3-ts/src/tests/fixtures/trade-scenarios.json` (`open-long-at-three-times-leverage` at `tick = 0`), removing `+ 1n` from `sqrtX96ToWad` yields exact `1000000000000000000` (`1.0` USDM = `10^6` atoms), which is also an exact multiple of `10^12` WAD wei under `S3`'s `roundUpMarginPull`, so `1000000000000000000` (plus `"stabilityFee": "0"` from `S3`) is the exact combined value once both PRs merge.
+The Round 1 edits in `setting.ts` cover one import and two display-price assignments only. The current PR #67 branch also changes the adjacent tick-selection lines in `alignLimitOrderTargetPrice`. A three-way merge reproduces a conflict in that method. The combined method keeps PR #67's tick selection and calls `tickToDisplayWad` on the result. The branch already shares the trade fixture with PR #67. At tick 0, the combined fixture uses exact WAD and PR #67's zero stability fee.
 
-## State-changing maker and math simulation flow
+## Maker simulation flow
 
 ```mermaid
-%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 20, "rankSpacing": 28}}}%%
+%%{init: {"htmlLabels": false, "themeCSS": ".edgeLabel rect { fill: #f1f5f9; opacity: 1; } .edgeLabel text { fill: #0f172a; }", "flowchart": {"htmlLabels": false, "nodeSpacing": 14, "rankSpacing": 20}}}%%
 flowchart LR
-    classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
-    classDef newNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef pricing fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef maker fill:#dcfce7,stroke:#15803d,color:#0f172a,stroke-width:1.5px,font-size:11px
 
-    MTH["1. Exact LibMath\nsqrtX96ToWad / Tick\nDisplay Helpers"]:::chgNode
-    RNG["2. Add / Remove LP\nAsym minMargin\n16096 / Full(30)"]:::chgNode
-    BAT["3. BatchPlace Loop\nwmulInt + No Buffer\nEvolve Oids(30)"]:::newNode
-    OUT["4. Exact Payloads\nbatchPlaceParam\nRealized Position"]:::newNode
-
-    MTH -->|"exact WAD\n& ticks"| RNG
-    MTH -->|"wadPrice"| BAT
-    RNG -->|"Range /\nPosition"| OUT
-    BAT -->|"ticks, ratios,\nsize, leverage"| OUT
+    PRICE["Price math\nWAD & ticks"]:::pricing -->|"ticks"| RANGE["LP range\nDeltas & funding"]:::maker
+    RANGE -->|"WAD prices"| BATCH["Scaled orders\nMargin & slots"]:::maker
+    BATCH -->|"payloads"| RESULT["Calldata &\nSimulation"]:::pricing
 
     linkStyle default font-size:11px
 ```
 
 ## Implemented changes
 
-`packages/perpv3-ts/src/math.ts` separates contract-exact `LibMath` conversions from display round-trip helpers:
+These patch excerpts use `origin/main` as the base.
+
+### Contract conversion and price alignment
 
 ```diff
+diff --git a/packages/perpv3-ts/src/math.ts b/packages/perpv3-ts/src/math.ts
+index bc345b7..3f983c6 100644
 --- a/packages/perpv3-ts/src/math.ts
 +++ b/packages/perpv3-ts/src/math.ts
-@@ -217,10 +220,30 @@ export function ratioToWad(ratio: bigint | number | string): bigint {
+@@ -217,10 +220,32 @@ export function ratioToWad(ratio: bigint | number | string): bigint {
 
 +/**
 + * Contract-exact Q64.96 sqrt price to WAD conversion, matching `LibMath.sqrtX96ToWad`.
@@ -79,8 +63,10 @@ flowchart LR
 +}
 +
 +/**
-+ * Display/UI helper that adds 1 wei WAD when `sqrtX96ToWad(sqrtPX96)` rounds below `sqrtPX96`,
-+ * preserving tick round-trips (`wadToTick(tickToDisplayWad(tick)) === tick`).
++ * Adds 1 WAD wei if the inverse conversion would otherwise fall below the input sqrt price.
++ * At `MAX_SQRT_RATIO` (`MAX_TICK`, 443636), the display price is capped at `MAX_PRICE_WAD`
++ * because adding 1 wei would exceed the contract bound in `wadToSqrtX96`.
++ * `wadToTick(MAX_PRICE_WAD)` returns `MAX_TICK - 1`.
 + */
 +export function sqrtX96ToDisplayWad(sqrtPX96: bigint): bigint {
 +    const wad = sqrtX96ToWad(sqrtPX96);
@@ -89,16 +75,47 @@ flowchart LR
 +    }
 +    return wad;
  }
-@@ -271,3 +294,3 @@ export function tickToSqrtX96(tick: number): bigint {
+@@ -271,3 +296,3 @@ export function tickToSqrtX96(tick: number): bigint {
  export function sqrtX96ToTick(sqrtRatioX96: bigint): number {
 -    if (sqrtRatioX96 < MIN_SQRT_RATIO || sqrtRatioX96 >= MAX_SQRT_RATIO) {
 +    if (sqrtRatioX96 < MIN_SQRT_RATIO || sqrtRatioX96 > MAX_SQRT_RATIO) {
          throw Errors.calculation('SQRT_RATIO', ErrorCode.CALCULATION_FAILED, { sqrtRatioX96: sqrtRatioX96.toString() });
+@@ -320,2 +345,10 @@ export function tickToWad(tick: number): bigint {
+
++/**
++ * Returns a WAD price that round-trips through `wadToTick` for ticks below `MAX_TICK`.
++ * For `MAX_TICK` (443636), returns `MAX_PRICE_WAD`, which maps to `MAX_TICK - 1`.
++ */
++export function tickToDisplayWad(tick: number): bigint {
++    return sqrtX96ToDisplayWad(tickToSqrtX96(tick));
++}
++
+ export function wadToTick(priceWad: bigint): number {
+diff --git a/packages/perpv3-ts/src/types/setting.ts b/packages/perpv3-ts/src/types/setting.ts
+index 1fd7ed1..f9fb405 100644
+--- a/packages/perpv3-ts/src/types/setting.ts
++++ b/packages/perpv3-ts/src/types/setting.ts
+@@ -14,2 +14,3 @@ import {
+ } from '../constants';
++import { tickToDisplayWad } from '../math';
+ import { Errors, ErrorCode } from './error';
+@@ -312,3 +313,3 @@ export class InstrumentSetting {
+         const alignedTick = this.alignOrderTick(wadToTick(price));
+-        const alignedPrice = tickToWad(alignedTick);
++        const alignedPrice = tickToDisplayWad(alignedTick);
+         return { alignedTick, alignedPrice };
+@@ -321,3 +322,3 @@ export class InstrumentSetting {
+         const alignedTick = this.alignOrderTick(tick);
+-        const alignedPrice = tickToWad(alignedTick);
++        const alignedPrice = tickToDisplayWad(alignedTick);
+         return { alignedTick, alignedPrice };
 ```
 
-`packages/perpv3-ts/src/types/range.ts` uses signed `wmulInt` without `- 1n` in `toPosition` and enforces both `tickLower` and `tickUpper` in `minMargin`:
+### Range positions and calldata
 
 ```diff
+diff --git a/packages/perpv3-ts/src/types/range.ts b/packages/perpv3-ts/src/types/range.ts
+index a4639d1..db19b6f 100644
 --- a/packages/perpv3-ts/src/types/range.ts
 +++ b/packages/perpv3-ts/src/types/range.ts
 @@ -81,3 +85,4 @@ export class Range {
@@ -107,47 +124,231 @@ flowchart LR
 +        const size = removeDeltaBase - entryDeltaBase;
 +        const earnedByBase = wmulInt(size, fair);
          const earnedByQuote = removeDeltaQuote - entryDeltaQuote;
-@@ -85,8 +90,8 @@ export class Range {
-         const fee = wmulDown(amm.feeIndex - this.entryFeeIndex, this.liquidity);
--        const size = removeDeltaBase - entryDeltaBase;
+diff --git a/packages/perpv3-ts/src/actions/range.ts b/packages/perpv3-ts/src/actions/range.ts
+index c4f1d75..3013725 100644
+--- a/packages/perpv3-ts/src/actions/range.ts
++++ b/packages/perpv3-ts/src/actions/range.ts
+@@ -64,11 +122,59 @@ export class AddInput {
 
--        const balance = this.balance + fee + pnl - 1n;
-+        const balance = fee + this.balance + pnl;
-         const entryNotional = wmul(fair, abs(size));
-         const entrySocialLossIndex = size > ZERO ? amm.longSocialLossIndex : amm.shortSocialLossIndex;
--        const entryFundingIndex = size > ZERO ? amm.longFundingIndex : amm.shortFundingIndex;
-+        const entryFundingIndex =
-+            amm.expiry === PERP_EXPIRY ? (size > ZERO ? amm.longFundingIndex : amm.shortFundingIndex) : ZERO;
+-        const imr = instrumentSetting.imr;
++        // Liquidity.add floors the lower tick and ceils the upper tick after validating calldata deltas.
++        // Each aligned distance is the largest delta that can reach its edge, so a smaller cap can still round to it.
++        const { minTickDelta } = instrumentSetting;
++        const tickDeltaLower = Math.min(ammTick - lowerTick, TICK_DELTA_MAX);
++        const tickDeltaUpper = Math.min(upperTick - ammTick, TICK_DELTA_MAX);
++        const effectiveTickDeltaLower = tickDeltaLower === 0 ? tickDeltaUpper : tickDeltaLower;
++        if (
++            effectiveTickDeltaLower < minTickDelta ||
++            tickDeltaUpper < minTickDelta ||
++            instrumentSetting.alignRangeTickLower(ammTick - effectiveTickDeltaLower) !== lowerTick ||
++            instrumentSetting.alignRangeTickUpper(ammTick + tickDeltaUpper) !== upperTick
++        ) {
++            throw Errors.validation(
++                `AddInvalidTickDelta: no tick deltas in [${minTickDelta}, ${TICK_DELTA_MAX}] align to [${lowerTick}, ${upperTick}]`,
++                ErrorCode.INVALID_TICK,
++                { ammTick, lowerTick, upperTick, minTickDelta, maxTickDelta: TICK_DELTA_MAX }
++            );
++        }
 
+-        // Align ticks to range spacing
+-        const upperTick = instrumentSetting.alignRangeTickUpper(this.tickUpper);
+-        const lowerTick = instrumentSetting.alignRangeTickLower(this.tickLower);
++        // LibAccount.addRange: check RangeOccupied & RangeFull (30)
++        const rangeKey = Range.packKey(lowerTick, upperTick);
++        const existingIdx = portfolio.rids.indexOf(rangeKey);
++        if (
++            existingIdx !== -1 &&
++            (portfolio.ranges[existingIdx] === undefined || portfolio.ranges[existingIdx].liquidity > ZERO)
++        ) {
++            throw Errors.validation(
++                `RangeOccupied: range already exists at [${lowerTick}, ${upperTick}]`,
++                ErrorCode.INVALID_TICK,
++                { tickLower: lowerTick, tickUpper: upperTick }
++            );
++        }
++        if (portfolio.rids.length >= MAX_ORDER_OR_RANGE) {
++            throw Errors.validation(
++                `RangeFull: portfolio already holds maximum ${MAX_ORDER_OR_RANGE} ranges`,
++                ErrorCode.INVALID_PARAM,
++                { rangeCount: portfolio.rids.length, maxRanges: MAX_ORDER_OR_RANGE }
++            );
++        }
+
+-        // Create a temporary Range instance to use its methods
++        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + AddTrivial check
++        const roundedAmount = roundUpMarginPull(this.marginAmount, instrumentSetting.quoteDecimals);
++        const imr = instrumentSetting.imr;
+         const tempRange = new Range(0n, 0n, 0n, ammForAdd.sqrtPX96, lowerTick, upperTick);
+-        const { liquidity } = tempRange.calcEntryDelta(ammForAdd.sqrtPX96, this.marginAmount, imr);
++        const { liquidity } = tempRange.calcEntryDelta(ammForAdd.sqrtPX96, roundedAmount, imr);
++
++        const minLiquidity = instrumentSetting.minLiquidity(ammForAdd.sqrtPX96);
++        if (liquidity < minLiquidity) {
++            throw Errors.validation(
++                `AddTrivial: range liquidity ${liquidity.toString()} below minimum ${minLiquidity.toString()}`,
++                ErrorCode.INVALID_SIZE,
++                {
++                    liquidity: liquidity.toString(),
++                    minLiquidity: minLiquidity.toString(),
++                }
++            );
++        }
+
+@@ -181,10 +279,43 @@ export class RemoveInput {
+
+-        // foundRange is already a Range instance with ticks, so we can use it directly
+-        const rangeWithTicks = foundRange;
+-        const removedPosition = rangeWithTicks.toPosition(amm);
+-        const postPosition = Position.combine(amm, removedPosition, portfolio.position).position;
++        // Liquidity.remove reads the oracle directly before updating perpetual funding.
++        if (snapshot.priceData.markPrice <= ZERO) {
++            throw Errors.simulation('Mark price unavailable', ErrorCode.MISSING_MARK_PRICE);
++        }
++        const updatedAmm = snapshot.updateAmmFundingIndex();
++        const plainRange = foundRange as {
++            liquidity: bigint;
++            entryFeeIndex: bigint;
++            balance: bigint;
++            sqrtEntryPX96: bigint;
++        };
++        const rangeWithTicks =
++            foundRange instanceof Range
++                ? foundRange
++                : new Range(
++                      plainRange.liquidity,
++                      plainRange.entryFeeIndex,
++                      plainRange.balance,
++                      plainRange.sqrtEntryPX96,
++                      this.tickLower,
++                      this.tickUpper
++                  );
++
++        const removedPosition = rangeWithTicks.toPosition(updatedAmm);
++        const existingPosition = realizePosition(updatedAmm, Position.ensureInstance(portfolio.position));
++        const postPosition = Position.combine(updatedAmm, removedPosition, existingPosition).position;
++
++        if (postPosition.size === ZERO && postPosition.balance < ZERO) {
++            throw Errors.simulation(
++                'PositionBankrupt: removing range leaves closed position with negative balance',
++                ErrorCode.INSUFFICIENT_MARGIN,
++                {
++                    balance: postPosition.balance.toString(),
++                    deficit: (-postPosition.balance).toString(),
++                }
++            );
++        }
+
+         const simulation: RemoveSimulation = {
+-            removedPosition: removedPosition,
+-            postPosition: postPosition,
++            removedPosition,
++            postPosition,
+         };
 ```
 
-`packages/perpv3-ts/src/actions/scaledLimitOrder.ts` aligns batch sizing with `Broker.calcBatchPlaceOrders`, evolves order state sequentially, and returns `batchPlaceParam`:
+### Batch preparation and minimum size
 
 ```diff
+diff --git a/packages/perpv3-ts/src/actions/scaledLimitOrder.ts b/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
+index 46e4cb1..92b4c85 100644
 --- a/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
 +++ b/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
-@@ -66,9 +140,10 @@ export class ScaledLimitOrderInput {
-         const failures: ScaledLimitOrderSimulation['failures'] = [];
--        const portionSizes = ratios.map((ratio) => (this.baseQuantity * BigInt(ratio)) / BigInt(RATIO_BASE));
+@@ -56,9 +92,56 @@ export class ScaledLimitOrderInput {
 
-         for (let i = 0; i < alignedTicks.length; i++) {
--            const basePortion = portionSizes[i];
-             const tick = alignedTicks[i];
-+            const ratio = ratios[i];
+-        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
++        // Instrument.batchPlace checks _onlyPlaceNotPaused(), onlyTradeable(expiry), and amm.status != DORMANT upfront
++        const tradability = snapshot.isOrderPlacementTradable();
++        if (!tradability.tradable) {
++            throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
++        }
++
++        const { markPrice } = priceData;
++        if (markPrice <= ZERO) {
++            throw Errors.simulation('Mark price unavailable', ErrorCode.MISSING_MARK_PRICE);
++        }
+
++        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
+         const minOrderSizes = alignedTicks.map((tick) => instrumentSetting.minOrderSizeAtTick(tick));
++        const signedTotalSize = this.baseQuantity * BigInt(sideSign(this.side));
+
+         // Determine ratios based on size distribution
+-        // For RANDOM distribution, fallback to FLAT if sizes violate minimum constraints
+-        const ratios = this.calcRatios(alignedTicks.length, minOrderSizes);
++        const ratios = this.calcRatios(alignedTicks.length, minOrderSizes, signedTotalSize);
++        const deadline = userSetting.getDeadline(snapshot.blockInfo.timestamp);
++
++        const batchPlaceParam: BatchPlaceParam = {
++            expiry: snapshot.expiry,
++            ticks: [...alignedTicks],
++            ratios: [...ratios],
++            size: signedTotalSize,
++            leverage: userSetting.leverage,
++            deadline,
++        };
++
++        // Broker.calcBatchPlaceOrders computes and casts margins before Instrument can catch individual placement failures.
++        const levels = alignedTicks.map((tick, index) => {
++            const ratio = ratios[index];
 +            const signedPortionSize = wmulInt(signedTotalSize, ratioToWad(ratio));
 +            const absPortionSize = abs(signedPortionSize);
++            const marginPrice = max(markPrice, tickToWad(tick));
++            const rawAmount = wdivUp(wmulUp(marginPrice, absPortionSize), userSetting.leverage);
++            if (rawAmount > MAX_UINT_128) {
++                throw Errors.simulation('Batch order margin exceeds uint128', ErrorCode.OVERFLOW, {
++                    index,
++                    tick,
++                    amount: rawAmount.toString(),
++                });
++            }
++            return { tick, ratio, signedPortionSize, absPortionSize, marginPrice, rawAmount };
++        });
++
++        const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
++        const imrWad = ratioToWad(instrumentSetting.imr);
++        const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
++
++        // A fully taken order belongs to a previous pearl nonce and still consumes a portfolio slot.
++        const occupiedTicks = new Set(
++            snapshot.getAvailableOrders().map(({ orderId }) => Order.unpackKey(orderId).tick)
++        );
++        let orderCount = snapshot.portfolio.oids.length;
 
--            if (basePortion === ZERO) {
-+            if (absPortionSize === ZERO) {
-                 failures.push({ index: i, tick, reason: 'Allocated order size rounds to zero' });
-@@ -100,3 +251,3 @@ export class ScaledLimitOrderInput {
-         );
+@@ -94,9 +251,9 @@ export class ScaledLimitOrderInput {
+
+-        // floor(total * ratio / RATIO_BASE) must reach the minimum at each level.
+-        const minBase = minOrderSizes.reduce(
+-            (total, minSize, index) =>
+-                max(total, mulDivRoundingUp(max(1n, minSize), BigInt(RATIO_BASE), BigInt(ratios[index]))),
+-            ZERO
+-        );
 -        return { orders, failures, minBase };
++        const minBase = minOrderSizes.reduce((total, minSize, index) => {
++            const ratioWad = ratioToWad(ratios[index]);
++            // Invert half-up rounding for the absolute size of this level.
++            const numerator = max(1n, minSize) * WAD - WAD / 2n;
++            return max(total, (numerator + ratioWad - 1n) / ratioWad);
++        }, ZERO);
 +        return { orders, failures, minBase, batchPlaceParam };
      }
 ```
 
-## Validation (`f28a1c48c0ab09ecf9038ade930eb4a564086e55`)
+## Lessons learned from cross-AI reviews
+
+- Test contract conversions and UI round-trips independently. Cover both tick limits and verify the UI output through the next public entry point.
+- Check where Solidity applies bounds and casts. For LP adds, replay the emitted calldata through signed range alignment. For batches, put fatal margin errors before the per-order catch and test an overflow on a later level.
+- Distinguish current order nonce occupancy from account slot usage. A filled order can free the tick while still using a slot.
+- Exercise oracle failures with elapsed time and open interest so tests catch accidental funding updates. Verify half-up inversions at the returned minimum and one wei below it.
+
+## Validation
+
+### Tier 1 Round 1
+
+- All 37 unit suites (`444/444` tests, including all 38 focused S4 cases) and all 9 Anvil devnet suites (`28/28` tests) passed with zero skips, and `run-anti-slop-gates.mjs` (`S4`, `S7`) passed with `0` errors.
+- Formatting, lint, build, public and test type checks, and `git diff --check` passed.
+- The 4-node sequential left-to-right diagram uses native SVG text at `11px` with explicit high-contrast fills.
+- The patch excerpts were checked against an export of `origin/main` using `git apply --check --whitespace=error`.
+
+### Original implementation (`f28a1c48c0ab09ecf9038ade930eb4a564086e55`)
 
 - `corepack pnpm --filter @synfutures/perpv3-ts test`: 37/37 unit suites (`422` tests, including `s4MakerRangeScaledMath.test.ts`) + 9/9 Anvil devnet suites (`28` tests) passed.
 - `corepack pnpm --filter @synfutures/perpv3-ts run verify:build` & `node packages/perpv3-ts/scripts/verify-consumer.mjs`: all CJS/ESM/NodeNext/browser bundle consumer checks passed on Node `24.21.0`.
