@@ -390,6 +390,13 @@ export class PairSnapshot {
         const { tradingFeeRatio, protocolFeeRatio } = instrumentSetting.quoteParam;
         const entryNotional = quotation.entryNotional;
         const baseFeeRatio = tradingFeeRatio + protocolFeeRatio;
+        const maxFeeRatio = Number(MAX_UINT_16);
+        if (baseFeeRatio > maxFeeRatio) {
+            throw Errors.validation('CrazyDeviation: total fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
+                tradingFeeRatio,
+                protocolFeeRatio,
+            });
+        }
         const baseFee = entryNotional > ZERO ? wmulUp(entryNotional, ratioToWad(baseFeeRatio)) : ZERO;
 
         const stabilityParam = instrumentSetting.stabilityFeeRatioParam;
@@ -408,15 +415,12 @@ export class PairSnapshot {
 
             const fparam = extractStabilityFeeRatioParam(stabilityParam);
             const stabilityFeeRatio = calcStabilityFeeRatio(postDeviation, fparam);
-            if (tradingFeeRatio + stabilityFeeRatio > Number(MAX_UINT_16)) {
-                throw Errors.validation(
-                    'CrazyDeviation: total trading and stability fee ratio overflows uint16',
-                    ErrorCode.INVALID_PARAM,
-                    {
-                        tradingFeeRatio,
-                        stabilityFeeRatio,
-                    }
-                );
+            if (baseFeeRatio + stabilityFeeRatio > maxFeeRatio) {
+                throw Errors.validation('CrazyDeviation: total fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
+                    tradingFeeRatio,
+                    protocolFeeRatio,
+                    stabilityFeeRatio,
+                });
             }
             const expectedTotalFee =
                 stabilityFeeRatio > 0 && entryNotional > ZERO
@@ -451,20 +455,18 @@ export class PairSnapshot {
             const approximateRatio = Number(wdivDown(stabilityFee, entryNotional) / RATIO_SCALER);
             let stabilityFeeRatio = Math.max(1, approximateRatio);
             while (
-                stabilityFeeRatio <= Number(MAX_UINT_16) &&
+                baseFeeRatio + stabilityFeeRatio <= maxFeeRatio &&
                 wmulUp(entryNotional, ratioToWad(baseFeeRatio + stabilityFeeRatio)) < quotation.fee
             ) {
                 stabilityFeeRatio += 1;
             }
-            if (stabilityFeeRatio > Number(MAX_UINT_16)) {
-                throw Errors.validation(
-                    'CrazyDeviation: stability fee ratio overflows uint16',
-                    ErrorCode.INVALID_PARAM,
-                    {
-                        stabilityFeeRatio,
-                        stabilityFee: stabilityFee.toString(),
-                    }
-                );
+            if (baseFeeRatio + stabilityFeeRatio > maxFeeRatio) {
+                throw Errors.validation('CrazyDeviation: total fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
+                    tradingFeeRatio,
+                    protocolFeeRatio,
+                    stabilityFeeRatio,
+                    stabilityFee: stabilityFee.toString(),
+                });
             }
             if (stabilityFeeRatio > limitStabilityFeeRatio) {
                 throw Errors.validation(
@@ -616,7 +618,7 @@ export class PairSnapshot {
         }
 
         const markPrice = this.priceData.markPrice;
-        const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
+        const fairPrice = contractSqrtX96ToWad(amm.sqrtPX96);
         const priceDiff = abs(fairPrice - markPrice);
         const longPayShort = fairPrice > markPrice;
 

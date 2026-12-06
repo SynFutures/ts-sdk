@@ -1,10 +1,10 @@
 import { buildDepthLevels } from '../utils/depth';
 import type { Address } from 'viem';
-import { zeroAddress } from 'viem';
+import { parseAbi, zeroAddress } from 'viem';
 import { getABI } from '../abis';
 import type { IFuturesOrderBook, IFuturesOrderBookAllSteps, OrderDataFromApi } from '../apis/interfaces';
 import { alphaWadToTickDelta, ratioToWad } from '../math';
-import { RATIO_BASE, WAD } from '../constants';
+import { MAX_UINT_64, RATIO_BASE, WAD } from '../constants';
 import {
     Order,
     PairSnapshot,
@@ -17,8 +17,12 @@ import {
     type PriceData,
     type Quotation,
     type QuoteState,
+    type SettingWithStability,
 } from '../types';
 import type { ReadOptions, RpcConfig } from './config';
+
+const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
+const QUERY_SETTING_ABI = parseAbi(['function querySetting(uint256[]) view returns (uint256[])']);
 
 function rpcClient({ publicClient, chainId }: RpcConfig) {
     if (publicClient.chain && publicClient.chain.id !== chainId) {
@@ -47,8 +51,9 @@ export async function fetchOnchainContext(
     options?: ReadOptions
 ): Promise<PairSnapshot> {
     const { blockNumber, blockTag } = options ?? {};
+    const client = rpcClient(config);
 
-    const rawContext = await rpcClient(config).readContract({
+    const rawContext = await client.readContract({
         address: config.observer.address,
         abi: currentObserverAbi(config),
         functionName: 'fetchOnChainContext',
@@ -58,6 +63,23 @@ export async function fetchOnchainContext(
     });
 
     const ctx = rawContext as OnchainContext;
+    let setting: SettingWithStability = ctx.setting;
+    if (
+        setting.param.stabilityFeeRatioParam === undefined &&
+        (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
+    ) {
+        // Base packs the uint64 rate parameters into bits 160..223 of QuoteParam at offset 5.
+        const snapshotBlock = blockNumber ?? (ctx.blockInfo.height > 0 ? BigInt(ctx.blockInfo.height) : undefined);
+        const [slot5] = await client.readContract({
+            address: instrumentAddress,
+            abi: QUERY_SETTING_ABI,
+            functionName: 'querySetting',
+            args: [[5n]],
+            ...(snapshotBlock !== undefined ? { blockNumber: snapshotBlock } : { blockTag }),
+        });
+        if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+        setting = { ...setting, param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 } };
+    }
 
     // Normalize portfolio arrays
     const includePortfolio = traderAddress !== undefined && traderAddress !== zeroAddress;
@@ -140,7 +162,7 @@ export async function fetchOnchainContext(
     };
 
     return new PairSnapshot({
-        setting: ctx.setting,
+        setting,
         condition: ctx.condition,
         amm: ctx.amm,
         priceData,

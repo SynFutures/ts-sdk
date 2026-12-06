@@ -2,7 +2,7 @@ import { zeroAddress, type Address, type PublicClient } from 'viem';
 import { AdjustInput } from '../../actions/adjust';
 import { CrossLimitOrderInput } from '../../actions/crossLimitOrder';
 import { TradeInput } from '../../actions/trade';
-import { MAX_TICK, MIN_TICK, Q96, WAD, ZERO } from '../../constants';
+import { MAX_INT_24, MAX_TICK, MIN_INT_24, MIN_TICK, Q96, WAD, ZERO } from '../../constants';
 import { abs, mulDiv, ratioToWad, tickToSqrtX96, wadToSqrtX96, wmul, wmulInt, wmulUp } from '../../math';
 import type { RpcConfig } from '../../queries/config';
 import {
@@ -21,6 +21,8 @@ import {
     type Quotation,
     type SettingWithStability,
 } from '../../types';
+import { decodeTradeParam } from '../../utils/decode';
+import { encodeTradeParam } from '../../utils/encode';
 
 const TRADER = '0x0000000000000000000000000000000000001001' as Address;
 const INSTRUMENT = '0x0000000000000000000000000000000000002002' as Address;
@@ -47,6 +49,8 @@ function buildSnapshot(options?: {
     position?: Position;
     gate?: Address;
     stabilityFeeRatioParam?: bigint | number;
+    tradingFeeRatio?: number;
+    protocolFeeRatio?: number;
     hasStabilityFee?: boolean;
     ammOverrides?: Partial<Amm>;
     blockTimestamp?: number;
@@ -66,8 +70,8 @@ function buildSnapshot(options?: {
         decimals: options?.decimals ?? 6,
         param: {
             minMarginAmount: 1_000_000_000_000_000n, // 0.001 quote WAD
-            tradingFeeRatio: 4, // 0.04%
-            protocolFeeRatio: 3, // 0.03%
+            tradingFeeRatio: options?.tradingFeeRatio ?? 4,
+            protocolFeeRatio: options?.protocolFeeRatio ?? 3,
             qtype: QuoteType.STABLE,
             tip: 0n,
             ...(options?.stabilityFeeRatioParam !== undefined
@@ -236,6 +240,67 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
         expect(() => new TradeInput(TRADER, 1n * WAD, Side.SHORT, 0n).simulate(snapshot, quote, userSetting)).toThrow(
             'PositionBankrupt'
         );
+    });
+
+    it.each([4n * WAD, 8n * WAD])('budgets buy-to-close fees at the slippage boundary for position size %s', (size) => {
+        const quantity = 4n * WAD;
+        const position = new Position(WAD / 10n, -size, size, 0n, 0n);
+        const snapshot = buildSnapshot({ position, decimals: 18 });
+        const quotation = buildQuotation(snapshot, quantity);
+        const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 2000, leverageWad: 3n * WAD });
+        const [param] = TradeInput.forClose(TRADER, quantity, Side.LONG).simulate(snapshot, quotation, setting);
+
+        // With four WAD of size, a fill one wei above price * size still rounds to the limit price.
+        const limitPrice = contractTickToWad(param.limitTick);
+        const boundaryFill = buildQuotation(snapshot, quantity, { entryNotional: wmul(limitPrice, quantity) + 1n });
+        expect(boundaryFill.tradePrice).toBe(limitPrice);
+        expect(boundaryFill.quotation.fee).toBeGreaterThan(quotation.quotation.fee);
+        const limit = { limitTick: param.limitTick };
+        const [, simulation] = TradeInput.forClose(TRADER, quantity, Side.LONG, param.amount, limit).simulate(
+            snapshot,
+            boundaryFill,
+            setting
+        );
+        const remainingSize = size - quantity;
+        expect(simulation.postPosition.size).toBe(-remainingSize);
+        expect(simulation.postPosition.equity(snapshot.amm, WAD)).toBe(wmulUp(remainingSize, ratioToWad(500)));
+        expect(() =>
+            TradeInput.forClose(TRADER, quantity, Side.LONG, param.amount - 1n, limit).simulate(
+                snapshot,
+                boundaryFill,
+                setting
+            )
+        ).toThrow(remainingSize === 0n ? 'PositionBankrupt' : /insufficient margin/i);
+    });
+
+    it.each([
+        [Side.LONG, 3n * WAD, Number(MAX_INT_24)],
+        [Side.SHORT, -3n * WAD, Number(MIN_INT_24)],
+    ] as const)('sizes automatic open and close margins with no-limit side %s', (side, size, limitTick) => {
+        const snapshot = buildSnapshot({ decimals: 18 });
+        const quote = buildQuotation(snapshot, size);
+        const quantity = abs(size);
+        const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 3n * WAD });
+        const [open] = new TradeInput(TRADER, quantity, side, undefined, { limitTick }).simulate(
+            snapshot,
+            quote,
+            setting
+        );
+        expect(open.limitTick).toBe(limitTick);
+        expect(open.amount).toBe(WAD + quote.quotation.fee);
+
+        const closing = snapshot.with({
+            portfolio: { ...snapshot.portfolio, position: new Position(0n, -size, quantity, 0n, 0n) },
+        });
+        const [close, sim] = TradeInput.forClose(TRADER, quantity, side, undefined, { limitTick }).simulate(
+            closing,
+            quote,
+            setting
+        );
+        expect(close.limitTick).toBe(limitTick);
+        expect(close.amount).toBe(quote.quotation.fee);
+        expect(sim.postPosition.size).toBe(0n);
+        expect(sim.postPosition.balance).toBe(0n);
     });
 
     it('does not re-target userSetting.leverage on partial closes in reduceOnly mode unless requested', () => {
@@ -479,12 +544,17 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
             publicClient: { readContract } as unknown as PublicClient,
             observer: { address: zeroAddress, version: 'legacy' },
         };
-        const equalResult = await equalInput.simulateWithInquire(snapshot, quoteToTarget, userSetting, rpcConfig);
+        const apiConfig = { chainId: 8453 };
+        const unknownHeight = snapshot.with({ blockInfo: { ...snapshot.blockInfo, height: 0 } });
+        const equalResult = await equalInput.simulateWithInquire(unknownHeight, quoteToTarget, userSetting, apiConfig, {
+            limitStabilityFeeRatio: 120,
+        });
         expect(readContract).not.toHaveBeenCalled();
         expect(equalResult.isMarketOnly).toBe(true);
         if (equalResult.isMarketOnly) {
             expect(equalResult.tradeParam.size).toBe(4n * WAD);
             expect(equalResult.tradeParam.limitTick).toBe(10);
+            expect(equalResult.tradeParam.limitStabilityFeeRatio).toBe(120);
             expect(equalResult.marketQuotation).toBe(quoteToTarget);
             expect(equalResult.placeParam).toBeUndefined();
         }
@@ -499,6 +569,18 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
             postTick: 6,
             sqrtPostFairPX96: tickToSqrtX96(6),
         };
+        await expect(smallerInput.simulateWithInquire(snapshot, quoteToTarget, userSetting, apiConfig)).rejects.toThrow(
+            'Market-only re-quoting requires RpcConfig with a positive snapshot.blockInfo.height'
+        );
+        await expect(
+            smallerInput.simulateWithInquire(unknownHeight, quoteToTarget, userSetting, rpcConfig)
+        ).rejects.toThrow('or an explicit same-block marketOnlyQuotation');
+        const explicit = await smallerInput.simulateWithInquire(snapshot, quoteToTarget, userSetting, apiConfig, {
+            marketOnlyQuotation: exactSmallerQuote,
+        });
+        expect(explicit.isMarketOnly).toBe(true);
+        expect(readContract).not.toHaveBeenCalled();
+
         readContract.mockResolvedValueOnce(exactSmallerQuote);
 
         const smallerLegacyResult = await smallerInput.simulateWithInquire(
@@ -547,22 +629,36 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
         );
         expect(smallerCurrentResult.isMarketOnly).toBe(true);
 
-        // 4. Rejects stale/mismatched-block marketOnlyQuotation in sync simulate
-        const staleQuote: Quotation = {
-            ...exactSmallerQuote,
-            tick: 2,
-            sqrtFairPX96: tickToSqrtX96(2),
-        };
-        expect(() =>
-            smallerInput.simulate(snapshot, quoteToTarget, userSetting, {
-                allowMarketOnly: true,
-                marketOnlyQuotation: staleQuote,
-            })
-        ).toThrow('Stale or mismatched block on marketOnlyQuotation');
+        for (const change of [
+            { tick: 2 },
+            { sqrtFairPX96: tickToSqrtX96(2) },
+            { mark: WAD + 1n },
+            { benchmark: WAD + 1n },
+        ]) {
+            expect(() =>
+                smallerInput.simulate(snapshot, quoteToTarget, userSetting, {
+                    allowMarketOnly: true,
+                    marketOnlyQuotation: { ...exactSmallerQuote, ...change },
+                })
+            ).toThrow('Stale or mismatched block on marketOnlyQuotation');
+        }
+
+        readContract.mockResolvedValueOnce([{ ...exactSmallerQuote, mark: WAD + 1n }, snapshot.blockInfo]);
+        await expect(
+            smallerInput.simulateWithInquire(snapshot, quoteToTarget, userSetting, currentRpcConfig)
+        ).rejects.toThrow('oracle prices differ from snapshot');
     });
 });
 
 describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', () => {
+    it('keeps funding indices unchanged when the contract fair price equals mark', () => {
+        const snapshot = buildSnapshot({ ammSqrtPX96: Q96, markPrice: WAD });
+        const amm = snapshot.updateAmmFundingIndex(snapshot.amm.timestamp + snapshot.instrumentSetting.fundingSeconds);
+
+        expect(amm.longFundingIndex).toBe(snapshot.amm.longFundingIndex);
+        expect(amm.shortFundingIndex).toBe(snapshot.amm.shortFundingIndex);
+    });
+
     it('uses wdivUp(max - min, min(fair, benchmark)) matching Oyster.deviationRatioWad', () => {
         // mmr = 500 bps (0.05 WAD). Let benchmark = 100 WAD and postFair < benchmark such that:
         // (benchmark - postFair) / benchmark <= 0.05 (old formula would ALLOW!),
@@ -656,7 +752,7 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         // Verify TradeInput exposes stabilityFee and includes it in margin without double-counting
         const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 1000, leverageWad: 5n * WAD });
         const [paramSynthetic, simSynthetic] = new TradeInput(TRADER, 1n * WAD, Side.LONG, undefined, {
-            limitStabilityFeeRatio: 30,
+            limitStabilityFeeRatio: 120,
         }).simulate(activeBaseSnapshot, deviatedQuote, userSetting);
         const [paramLiveRpc, simLiveRpc] = new TradeInput(TRADER, 1n * WAD, Side.LONG, undefined, {
             limitStabilityFeeRatio: 30,
@@ -665,6 +761,10 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         expect(simSynthetic.stabilityFee).toBe(evalOptIn.stabilityFee);
         expect(simLiveRpc.stabilityFee).toBe(evalOptIn.stabilityFee);
         expect(paramSynthetic.amount).toBe(paramLiveRpc.amount);
+        expect(paramSynthetic.limitStabilityFeeRatio).toBe(120);
+        const [page0, page1] = encodeTradeParam(paramSynthetic);
+        expect(Number((BigInt(page0) >> 88n) & 0xffffn)).toBe(120);
+        expect(decodeTradeParam([page0, page1])).toEqual(paramSynthetic);
 
         // 3. Legacy Base Gate fallback when 5-field QuoteParam omits stabilityFeeRatioParam but quotation.fee > baseFee
         const legacyGateSnapshot = buildSnapshot({
@@ -678,5 +778,29 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
             limitStabilityFeeRatio: 30,
         });
         expect(legacyOptIn.stabilityFee).toBe(evalOptIn.stabilityFee);
+    });
+
+    it.each([false, true])('includes protocol fees in the uint16 cap (legacy quote fallback: %s)', (legacy) => {
+        const makeSnapshot = (protocolFeeRatio: number) =>
+            buildSnapshot({
+                tradingFeeRatio: 65510,
+                protocolFeeRatio,
+                ...(legacy
+                    ? { gate: BASE_LEGACY_GATE }
+                    : { stabilityFeeRatioParam: packStabilityFeeParam(0, 0, 4, 0) }),
+            });
+        for (const protocolFeeRatio of [1, 2]) {
+            const snapshot = makeSnapshot(protocolFeeRatio);
+            const quote = buildQuotation(snapshot, WAD, {
+                sqrtPostFairPX96: wadToSqrtX96((106n * WAD) / 100n),
+                ...(legacy ? { fee: wmulUp(WAD, ratioToWad(65510 + protocolFeeRatio + 24)) } : {}),
+            });
+            const evaluate = () => snapshot.evaluateTradeStabilityFee(quote, { limitStabilityFeeRatio: 120 });
+            if (protocolFeeRatio === 1) {
+                expect(evaluate().stabilityFeeRatio).toBe(24);
+            } else {
+                expect(evaluate).toThrow('total fee ratio overflows uint16');
+            }
+        }
     });
 });

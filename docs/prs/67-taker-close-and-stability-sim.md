@@ -9,7 +9,7 @@
 
 ## Findings, design reasoning, and scope
 
-This single-concern PR (`S3`) fixes contract-parity simulation defects across taker trades, position closes, margin/leverage adjustments, cross-limit market-leg boundaries, and Base stability-fee evaluation in `@synfutures/perpv3-ts` while keeping public signatures backward-compatible and 100% file-disjoint from sibling Wave 1 PRs (`S1`, `S2`, `S4`):
+This single-concern PR (`S3`) fixes contract-parity simulation defects across taker trades, position closes, margin/leverage adjustments, cross-limit market-leg boundaries, and Base stability-fee evaluation in `@synfutures/perpv3-ts` with backward-compatible public signatures.
 
 1. **Exact `1.0` (`tick = 0`) zero-slippage `SHORT` limit tick (`packages/perpv3-ts/src/types/setting.ts`)**: `UserSetting.getTradeLimitTick` previously returned `sign > 0 ? limitTick : limitTick + 1` unconditionally, turning a zero-slippage `SHORT` at exact `1.0` (`WAD`, `tick = 0`) into `limitTick = +1` (`1.0001` WAD) and causing `Oyster.swap` (`strikePrice < limitPrice`) to revert `TradeSlippage()`. It now checks `contractTickToWad(limitTick) < limitPrice` before adding `+ 1`.
 2. **Close/reduce margin, `LibAccount.pullMargin` atom rounding, `equity` vs `maxWithdrawable`, `ForbidNegativeAdjust`, & `PositionBankrupt` (`packages/perpv3-ts/src/types/position.ts`, `packages/perpv3-ts/src/actions/trade.ts`)**:
@@ -21,127 +21,97 @@ This single-concern PR (`S3`) fixes contract-parity simulation defects across ta
 4. **Cross-limit order tighter `limitTick` & opt-in market-only boundary (`packages/perpv3-ts/src/actions/crossLimitOrder.ts`)**:
     - Preserves the two-leg `CrossLimitOrderSimulation` return type by default when `allowMarketOnly` is omitted or `false`.
     - Computes `effectiveLimitTick` as the tighter of `targetTick` and `userSetting.getTradeLimitTick(...)` (`Math.min` on `LONG`, `Math.max` on `SHORT`) **before** `TradeInput` computes margin, and validates quoted strike against `limitPrice`.
-    - Adds opt-in `allowMarketOnly` and `simulateWithInquire(...)` when `baseQuantity <= quotationWithSize.baseQuantity`: reuses `quotationWithSize` at exact equality, or re-quotes exact `signedTotalBase` at `snapshot.blockInfo.height` (routing to `Instrument.inquire` on legacy Base `Observer` deployments where `Observer.inquireByBase` is absent, and `Observer.inquireByBase` on current `Observer` deployments) and verifies pre-trade AMM state consistency.
+    - Adds opt-in `allowMarketOnly` and `simulateWithInquire(...)` when `baseQuantity <= quotationWithSize.baseQuantity`: reuses `quotationWithSize` at exact equality, or re-quotes exact `signedTotalBase` at `snapshot.blockInfo.height` (routing to `Instrument.inquire` on legacy Base `Observer` deployments where `Observer.inquireByBase` is absent, and `Observer.inquireByBase` on current `Observer` deployments) and verifies pre-trade AMM and oracle price consistency.
 5. **Deviation rounding & Base `stabilityFee` (`packages/perpv3-ts/src/types/snapshot.ts`)**:
     - Replaces `wdiv(abs(fair - benchmark), benchmark)` with contract-exact `wdivUp(max - min, min(fair, benchmark))` (`Oyster.deviationRatioWad`).
     - Distinguishes `stabilityFeeRatioParam === undefined` (non-Base 5-field `QuoteParam` -> hard `checkDeviation` revert above MMR unless Base legacy Gate `0x208B443983D8BcC8578e9D86Db23FbA547071270` / `hasStabilityFee` + `quotation.fee > baseFee` applies) from `stabilityFeeRatioParam === 0n` (Base 6-field `QuoteParam` explicitly configured to zero -> `stabilityFee = 0n` allowed above MMR).
     - Avoids double-counting `stabilityFee` when live Base RPC `quotation.fee` already includes `stabilityRatio`, exposes `stabilityFee` on `TradeSimulation`, and keeps default `limitStabilityFeeRatio = 0` (`TradeStabilityFeeLimit`).
 
-## State-changing margin and simulation flow
+## Tier 1 Round 1
+
+- `TradeInput` carries the optional `limitStabilityFeeRatio` through market and cross-limit simulations. `encodeTradeParam` validates the cap as a `uint16` and writes it to `page0[88..103]`. `decodeTradeParam` returns a field for a nonzero cap and preserves the legacy shape for zero.
+- Automatic full closes and reduce-only partial closes size collateral at the contract’s exact limit price and account for the higher fee on a worse buy fill. Both margin sizing paths use the quoted notional for the directional `int24` no-limit sentinel.
+- `fetchOnchainContext` recovers Base’s packed fee parameter from `Instrument.querySetting([5n])` at the Observer snapshot block when the ABI omits it. The API loader preserves the same optional field, including an explicit zero.
+- A smaller market-only cross-limit order requires a positive RPC snapshot height for automatic re-quoting. A caller can supply an explicit same-block quotation. The SDK checks AMM tick and square-root price as well as mark and benchmark. At equality it reuses the original quote.
+- Funding uses the contract’s unbiased fair price. Fee overflow checks account for trading, protocol, and stability ratios together.
+
+## Trade simulation flow
 
 ```mermaid
-%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 20, "rankSpacing": 28}}}%%
+%%{init: {"htmlLabels": false, "themeCSS": ".edgeLabel rect { fill: #f1f5f9; opacity: 1; } .edgeLabel text { fill: #0f172a; }", "flowchart": {"htmlLabels": false, "nodeSpacing": 16, "rankSpacing": 24}}}%%
 flowchart LR
-    classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
-    classDef newNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef snapNode fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef simNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef callNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
 
-    CTX["1. Validate Context\nwdivUp + Base Fee\nlimitRatio = 0"]:::chgNode
-    LIM["2. Tighter LimitTick\nExact SHORT tick=0\nStrike <= Limit"]:::chgNode
-    MRG["3. PullMargin Atoms\nReduceOnly Close\nRealize Funding"]:::newNode
-    SAF["4. Post-Swap Guards\nForbidNegAdjust\nPositionBankrupt"]:::newNode
-
-    CTX -->|"totalFee +\nupdatedAmm"| LIM
-    LIM -->|"limitTick"| MRG
-    MRG -->|"combined\npostPosition"| SAF
+    SNAP["Snapshot\nBlock and prices"]:::snapNode -->|"Same block"| SIM["Simulate trade\nMargin and fees"]:::simNode
+    SIM -->|"TradeParam"| CALL["Encode calldata\nStability fee cap"]:::callNode
 
     linkStyle default font-size:11px
 ```
 
-## Implemented changes
+## Selected changes against `origin/main`
 
-`packages/perpv3-ts/src/types/setting.ts` fixes exact tick-boundary `SHORT` limit ticks, adds `roundUpMarginPull`, and unpacks Base `stabilityFeeRatioParam`:
-
-```diff
---- a/packages/perpv3-ts/src/types/setting.ts
-+++ b/packages/perpv3-ts/src/types/setting.ts
-@@ -103,6 +182,20 @@ export class UserSetting {
-         const sign = sideSign(side);
-+        if (sign === 0) {
-+            throw Errors.validation('Trade side must be LONG or SHORT', ErrorCode.INVALID_PARAM, { side });
-+        }
-+        if (tradePrice <= 0n) {
-+            throw Errors.validation('Trade price must be positive', ErrorCode.INVALID_PARAM, {
-+                tradePrice: tradePrice.toString(),
-+            });
-+        }
-         if (sign < 0 && this.slippage === MAX_SLIPPAGE) return MIN_TICK;
-         const limitPrice = (tradePrice * (ONE_RATIO + BigInt(sign * this.slippage))) / ONE_RATIO;
-+        if (sign < 0 && limitPrice <= contractTickToWad(MIN_TICK)) return MIN_TICK;
-+        if (sign > 0 && limitPrice >= contractTickToWad(MAX_TICK)) return MAX_TICK;
-+
-         const limitTick = wadToTick(limitPrice);
--        return sign > 0 ? limitTick : limitTick + 1;
-+        if (sign > 0) {
-+            return limitTick < MAX_TICK && contractTickToWad(limitTick + 1) <= limitPrice ? limitTick + 1 : limitTick;
-+        }
-+        return contractTickToWad(limitTick) < limitPrice ? Math.min(MAX_TICK, limitTick + 1) : limitTick;
-     }
-```
-
-`packages/perpv3-ts/src/types/position.ts` separates `equity(..., increase = true)` from `maxWithdrawable` and adds `marginForClose` / `realize`:
+`TradeParam` and its encoder carry the Base stability fee cap into the packed calldata.
 
 ```diff
---- a/packages/perpv3-ts/src/types/position.ts
-+++ b/packages/perpv3-ts/src/types/position.ts
-@@ -108,5 +122,5 @@ export class Position {
-         if (increase) {
--            const unrealizedPnl = this.pnl(amm, price);
-+            const unrealizedPnl = this.pricePnl(price) - this.socialLoss(amm);
-             const unrealizedLoss = unrealizedPnl < ZERO ? unrealizedPnl : ZERO;
--            return this.balance + unrealizedLoss;
-+            return this.balance + unrealizedLoss + this.fundingFee(amm);
-         } else {
-@@ -196,15 +272,14 @@ export class Position {
-     /**
--     * Calculate maximum withdrawable margin from position
-+     * Calculate maximum withdrawable margin from position, matching `LibPosition.maxWithdrawableMargin`.
-      */
-     maxWithdrawable(amm: Amm, initialMarginRatio: number, price: bigint): bigint {
--        const pnl = this.pnl(amm, price);
-         const socialLoss = this.socialLoss(amm);
-+        const purePnl = this.pricePnl(price);
-         const fundingFee = this.fundingFee(amm);
-
--        const purePnl = pnl + socialLoss - fundingFee;
--        const unrealizedLoss = purePnl > ZERO ? ZERO : purePnl - socialLoss;
-+        const unrealizedLoss = -socialLoss + (purePnl > ZERO ? ZERO : purePnl);
-
--        const positionValue = wmulUp(price, abs(this.size));
-+        const positionValue = wmul(price, abs(this.size));
-         const imRequirement = wmulUp(positionValue, ratioToWad(initialMarginRatio));
--        const withdrawable = this.balance + unrealizedLoss - imRequirement;
-+        const withdrawable = this.balance + unrealizedLoss + fundingFee - imRequirement;
-
+diff --git a/packages/perpv3-ts/src/types/contract.ts b/packages/perpv3-ts/src/types/contract.ts
+index adb1b43..fde3d29 100644
+--- a/packages/perpv3-ts/src/types/contract.ts
++++ b/packages/perpv3-ts/src/types/contract.ts
+@@ -222,2 +222,3 @@ export interface TradeParam {
+     deadline: number;
++    limitStabilityFeeRatio?: number;
+ }
+diff --git a/packages/perpv3-ts/src/utils/encode.ts b/packages/perpv3-ts/src/utils/encode.ts
+index f02f7f2..6ec20ea 100644
+--- a/packages/perpv3-ts/src/utils/encode.ts
++++ b/packages/perpv3-ts/src/utils/encode.ts
+@@ -188,3 +188,6 @@ function encodeParamForTradeAndPlace(tradeParam: TradeParam): readonly [Hex, Hex
+     const combinedTick = (BigInt(uTick) << 32n) + BigInt(tradeParam.expiry);
+-    const combinedDeadline = (BigInt(tradeParam.deadline) << 56n) + combinedTick;
++    const limitStabilityFeeRatio = tradeParam.limitStabilityFeeRatio ?? 0;
++    assertIntegerRange(limitStabilityFeeRatio, 16, false, 'limitStabilityFeeRatio');
++    const combinedDeadline =
++        (BigInt(limitStabilityFeeRatio) << 88n) + (BigInt(tradeParam.deadline) << 56n) + combinedTick;
+     const combinedSize = (usize << 128n) + uAmount;
 ```
 
-`packages/perpv3-ts/src/actions/adjust.ts` enforces `PositionNotExist`, advances AMM funding, realizes funding + social loss, and rounds positive deposits up to quote atoms:
+`PairSnapshot.updateAmmFundingIndex` uses the same fair-price conversion as the contract.
 
 ```diff
---- a/packages/perpv3-ts/src/actions/adjust.ts
-+++ b/packages/perpv3-ts/src/actions/adjust.ts
-@@ -54,2 +52,15 @@ export class AdjustInput {
+diff --git a/packages/perpv3-ts/src/types/snapshot.ts b/packages/perpv3-ts/src/types/snapshot.ts
+index 1a03cb9..fc7ba79 100644
+--- a/packages/perpv3-ts/src/types/snapshot.ts
++++ b/packages/perpv3-ts/src/types/snapshot.ts
+@@ -425,5 +619,5 @@ export class PairSnapshot {
 
-+        // Oyster.adjust (Oyster.sol:467): `if (pic.size == 0) revert PositionNotExist();`
-+        if (initialPosition.size === ZERO) {
-+            throw Errors.simulation('PositionNotExist: no open position to adjust', ErrorCode.MISSING_POSITION);
-+        }
-+
-+        // Oyster.trade (Oyster.sol:320): advance AMM perpetual funding before realizing onto position
-+        const updatedAmm = snapshot.updateAmmFundingIndex();
-+        const { position: realizedPosition } = initialPosition.realize(updatedAmm);
-+        const updatedSnapshot = snapshot.with({
-+            amm: updatedAmm,
-+            portfolio: { ...portfolio, position: realizedPosition },
-+        });
-+
-         const imr = instrumentSetting.initialMarginRatio;
+         const markPrice = this.priceData.markPrice;
+-        const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
++        const fairPrice = contractSqrtX96ToWad(amm.sqrtPX96);
+         const priceDiff = abs(fairPrice - markPrice);
+         const longPayShort = fairPrice > markPrice;
 ```
+
+## Lessons learned from cross-AI reviews
+
+- Verify simulation options at the calldata boundary. A successful simulation with a nonzero fee cap can still produce a reverting transaction if the encoder drops the cap.
+- Replay close margin at the worst permitted fill with contract rounding for both strike and fees. A test at the quoted fill alone misses the shortfall.
+- Load effective fee settings from the same block as the quote. An explicit zero and a rounded fee amount carry different information, particularly on tiny fills.
+- Include oracle price checks when validating a re-quote. The AMM can sit at the same tick while mark or benchmark changes.
 
 ## Validation (`e38dd9e9af5d253382f5f3900a039829eec241ca`)
 
 - `corepack pnpm --filter @synfutures/perpv3-ts test`: 37/37 unit suites (`425` tests, including `s3TakerCloseStability.test.ts`) + 9/9 Anvil devnet suites (`28` tests) passed.
 - `corepack pnpm --filter @synfutures/perpv3-ts run verify:build` & `node packages/perpv3-ts/scripts/verify-consumer.mjs`: all CJS/ESM/NodeNext/browser bundle consumer checks passed on Node `24.21.0`.
 - `node /Users/long/Git/AnchoredLabs/internal-tools/anti-slop-gates/bin/run-anti-slop-gates.mjs`: `0` findings on changed files and `@synfutures/perpv3-ts` tarball parity.
+
+### Tier 1 Round 1 worktree
+
+- `pnpm format:check`, `pnpm lint`, `pnpm build`, the Perp SDK public and test typechecks, and `git diff --check` passed on Node `24.21.0`.
+- The Perp SDK test run passed all 37 unit suites (`439/439` tests) and all 9 Anvil devnet suites (`28/28` tests) with zero skips.
+- The packed consumer checks passed on Node `22.12.0` and `24.21.0`, and `run-anti-slop-gates.mjs` (`S4`, `S7`) passed with `0` errors.
+- Both diff blocks passed `git apply --check --whitespace=error` against `origin/main`. The 3-node left-to-right Mermaid diagram uses native SVG text at `11px` with explicit high-contrast fills.
 
 ## Discussion & timeline (`Asia/Shanghai`, `UTC+08:00`)
 

@@ -186,7 +186,10 @@ function encodeParamForTradeAndPlace(tradeParam: TradeParam): readonly [Hex, Hex
     const uTick = asUint24(tradeParam.limitTick);
 
     const combinedTick = (BigInt(uTick) << 32n) + BigInt(tradeParam.expiry);
-    const combinedDeadline = (BigInt(tradeParam.deadline) << 56n) + combinedTick;
+    const limitStabilityFeeRatio = tradeParam.limitStabilityFeeRatio ?? 0;
+    assertIntegerRange(limitStabilityFeeRatio, 16, false, 'limitStabilityFeeRatio');
+    const combinedDeadline =
+        (BigInt(limitStabilityFeeRatio) << 88n) + (BigInt(tradeParam.deadline) << 56n) + combinedTick;
     const combinedSize = (usize << 128n) + uAmount;
 
     const page0 = pad32(combinedDeadline);

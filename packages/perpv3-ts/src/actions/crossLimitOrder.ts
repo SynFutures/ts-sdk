@@ -32,7 +32,7 @@ export interface CrossLimitOrderSimulateOptions {
     /**
      * Exact same-block quotation for `baseQuantity` when `allowMarketOnly` is `true`
      * and `baseQuantity < quotationWithSize.baseQuantity`.
-     * Automatically fetched at `snapshot.blockInfo.height` when calling `simulateWithInquire(...)`.
+     * Fetched at `snapshot.blockInfo.height` by `simulateWithInquire(...)` with a block-pinned RPC config.
      */
     marketOnlyQuotation?: Quotation | QuotationWithSize;
     /**
@@ -249,7 +249,8 @@ export class CrossLimitOrderInput {
      * - When `baseQuantity > quotationWithSize.baseQuantity`, runs standard two-leg simulation with zero extra RPC calls.
      * - When `baseQuantity === quotationWithSize.baseQuantity`, reuses `quotationWithSize` with zero extra RPC calls.
      * - When `baseQuantity < quotationWithSize.baseQuantity`, re-quotes exact `signedTotalBase` via `inquireByBaseSize`
-     *   pinned to `snapshot.blockInfo.height` (for `RpcConfig`) and verifies pre-trade AMM state consistency.
+     *   pinned to `snapshot.blockInfo.height` (requires `RpcConfig` and a positive height).
+     *   Checks pre-trade AMM and oracle prices against the snapshot.
      */
     async simulateWithInquire(
         snapshot: PairSnapshot,
@@ -273,13 +274,17 @@ export class CrossLimitOrderInput {
             });
         }
 
+        if (isApiConfig(config) || !(snapshot.blockInfo.height > 0)) {
+            throw Errors.validation(
+                'Market-only re-quoting requires RpcConfig with a positive snapshot.blockInfo.height or an explicit same-block marketOnlyQuotation',
+                ErrorCode.INVALID_PARAM
+            );
+        }
+
         const signedTotalBase = this.baseQuantity * BigInt(sideSign(this.side));
-        const readOptions =
-            !isApiConfig(config) && snapshot.blockInfo.height > 0
-                ? { blockNumber: BigInt(snapshot.blockInfo.height) }
-                : undefined;
+        const readOptions = { blockNumber: BigInt(snapshot.blockInfo.height) };
         let exactQuotation: Quotation;
-        if (!isApiConfig(config) && config.observer.version === 'legacy') {
+        if (config.observer.version === 'legacy') {
             if (config.publicClient.chain && config.publicClient.chain.id !== config.chainId) {
                 throw new Error(
                     `RPC client chain ${config.publicClient.chain.id} does not match configured chain ${config.chainId}`
@@ -328,10 +333,10 @@ export class CrossLimitOrderInput {
     ): QuotationWithSize {
         const signedTotalBase = this.baseQuantity * BigInt(sideSign(this.side));
 
+        if (this.baseQuantity === quotationWithSize.baseQuantity) {
+            return quotationWithSize;
+        }
         if (options.marketOnlyQuotation === undefined) {
-            if (this.baseQuantity === quotationWithSize.baseQuantity) {
-                return quotationWithSize;
-            }
             throw Errors.validation(
                 'Exact marketOnlyQuotation is required when baseQuantity < quotationWithSize.baseQuantity in sync simulate(); pass marketOnlyQuotation or use simulateWithInquire()',
                 ErrorCode.INVALID_PARAM,
@@ -360,16 +365,22 @@ export class CrossLimitOrderInput {
 
         if (
             normalized.quotation.sqrtFairPX96 !== snapshot.amm.sqrtPX96 ||
-            normalized.quotation.tick !== snapshot.amm.tick
+            normalized.quotation.tick !== snapshot.amm.tick ||
+            normalized.quotation.mark !== snapshot.priceData.markPrice ||
+            normalized.quotation.benchmark !== snapshot.priceData.benchmarkPrice
         ) {
             throw Errors.simulation(
-                'Stale or mismatched block on marketOnlyQuotation: pre-trade AMM state does not match snapshot',
+                'Stale or mismatched block on marketOnlyQuotation: pre-trade AMM state or oracle prices differ from snapshot',
                 ErrorCode.SIMULATION_FAILED,
                 {
                     snapshotTick: snapshot.amm.tick,
                     quotationTick: normalized.quotation.tick,
                     snapshotSqrtPX96: snapshot.amm.sqrtPX96.toString(),
                     quotationSqrtFairPX96: normalized.quotation.sqrtFairPX96.toString(),
+                    snapshotMark: snapshot.priceData.markPrice.toString(),
+                    quotationMark: normalized.quotation.mark.toString(),
+                    snapshotBenchmark: snapshot.priceData.benchmarkPrice.toString(),
+                    quotationBenchmark: normalized.quotation.benchmark.toString(),
                 }
             );
         }

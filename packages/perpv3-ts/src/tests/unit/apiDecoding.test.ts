@@ -621,6 +621,17 @@ describe('PascalCase on-chain query decoding', () => {
         expect(snapshot.amm.liquidity).toBe(BigInt(fixture.context.amm.liquidity));
         expect(snapshot.instrumentSetting.fundingHour).toBe(0);
         expect(snapshot.portfolio.position.size).toBe(0n);
+        expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBeUndefined();
+    });
+    test.each([
+        ['StabilityFeeRatioParam', '1234605616436508552'],
+        ['stabilityFeeRatioParam', '0'],
+    ])('preserves Setting.Param.%s', (key, value) => {
+        const raw = pascalCase(fixture.context) as { Setting: { Param: Record<string, unknown> } };
+        raw.Setting.Param[key] = value;
+        const snapshot = buildOnChainContextFromQuery(raw, { accountRequested: false, quotationRequested: false });
+        expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(BigInt(value));
+        expect(snapshot.instrumentSetting.quoteParam.stabilityFeeRatioParam).toBe(BigInt(value));
     });
     test('rejects empty nested structures at the HTTP boundary', async () => {
         const market = createMarketModule({ Setting: {}, Amm: {}, PriceData: {}, Spacing: {}, BlockInfo: {} });

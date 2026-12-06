@@ -165,9 +165,11 @@ export class TradeInput {
         }
 
         // Validate trade context (condition, status, price deviation / Base stability fee, min trade value)
-        const { stabilityFee, totalFee } = snapshot.validateTradeContext(quotationWithSize, currentPosition, {
-            limitStabilityFeeRatio: effectiveOptions.limitStabilityFeeRatio,
-        });
+        const { stabilityFee, stabilityFeeRatio, totalFee } = snapshot.validateTradeContext(
+            quotationWithSize,
+            currentPosition,
+            effectiveOptions
+        );
 
         // Step 2: Update AMM funding indices (after validations pass)
         const updatedAmm = snapshot.updateAmmFundingIndex();
@@ -178,7 +180,7 @@ export class TradeInput {
             snapshot.expiry,
             userSetting,
             snapshot.blockInfo.timestamp,
-            effectiveOptions.limitTick
+            effectiveOptions
         );
         this.validateTradeSlippage(quotationWithSize, tradeParam);
 
@@ -195,13 +197,18 @@ export class TradeInput {
             } else {
                 marginDelta = this.margin;
             }
-        } else if (effectiveOptions.reduceOnly && !effectiveOptions.reTargetLeverage) {
+        } else if (
+            currentPosition.size + tradeParam.size === ZERO ||
+            (effectiveOptions.reduceOnly && !effectiveOptions.reTargetLeverage)
+        ) {
+            const { tradingFeeRatio, protocolFeeRatio } = instrumentSetting.quoteParam;
             const closeShortfall = currentPosition.marginForClose(
                 updatedAmm,
                 tradeParam,
                 quotationWithSize,
                 instrumentSetting.mmr,
-                totalFee
+                totalFee,
+                tradingFeeRatio + protocolFeeRatio + stabilityFeeRatio
             );
             marginDelta = instrumentSetting.roundUpMarginPull(closeShortfall);
         } else {
@@ -372,7 +379,7 @@ export class TradeInput {
         expiry: number,
         userSetting: UserSetting,
         currentTimestamp: number,
-        overrideLimitTick?: number
+        { limitTick: overrideLimitTick, limitStabilityFeeRatio }: TradeInputOptions
     ): TradeParam {
         const tradePrice = quotationWithSize.tradePrice;
         const limitTick = overrideLimitTick ?? userSetting.getTradeLimitTick(tradePrice, this.side);
@@ -384,6 +391,7 @@ export class TradeInput {
             amount: this.margin ?? ZERO,
             limitTick,
             deadline,
+            ...(limitStabilityFeeRatio !== undefined ? { limitStabilityFeeRatio } : {}),
         };
     }
 }

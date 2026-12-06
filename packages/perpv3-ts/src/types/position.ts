@@ -2,7 +2,10 @@ import {
     abs,
     frac,
     max,
+    mulDiv,
+    mulDivRoundingUp,
     ratioToWad,
+    tickToSqrtX96,
     tickToWad,
     wdiv,
     wdivDown,
@@ -12,10 +15,19 @@ import {
     wmulInt,
     wmulUp,
 } from '../math';
-import { ONE_RATIO, ZERO } from '../constants';
+import { MAX_INT_24, MIN_INT_24, ONE_RATIO, Q96, WAD, ZERO } from '../constants';
 import { PERP_EXPIRY, type Amm, type TradeParam } from './contract';
 import { Errors, ErrorCode } from './error';
 import type { QuotationWithSize } from './quotation';
+
+function hasNoTradeLimit({ size, limitTick }: TradeParam): boolean {
+    return size > ZERO ? limitTick === Number(MAX_INT_24) : size < ZERO && limitTick === Number(MIN_INT_24);
+}
+
+function contractTickToWad(tick: number): bigint {
+    const sqrtPX96 = tickToSqrtX96(tick);
+    return mulDiv(mulDiv(sqrtPX96, sqrtPX96, Q96), WAD, Q96);
+}
 
 export class Position {
     constructor(
@@ -172,8 +184,9 @@ export class Position {
 
         // Calculate trade loss based on worst-case slippage
         const sign = tradeSize >= ZERO ? 1n : -1n;
-        const limitPrice = tickToWad(tradeParam.limitTick);
-        const worstNotional = wmul(limitPrice, quotationWithSize.baseQuantity);
+        const worstNotional = hasNoTradeLimit(tradeParam)
+            ? quotationWithSize.quotation.entryNotional
+            : wmul(tickToWad(tradeParam.limitTick), quotationWithSize.baseQuantity);
         const markNotional = wmul(markPrice, quotationWithSize.baseQuantity);
         const tradeLoss = sign > ZERO ? worstNotional - markNotional : markNotional - worstNotional;
 
@@ -202,15 +215,16 @@ export class Position {
      * Calculate worst-case margin shortfall when closing or reducing an existing position
      * without re-targeting leverage on partial closes.
      *
-     * - Full close (`postSize === 0`): `max(0n, effectiveTradeLoss + totalFee - preEquity)`
-     * - Partial close (`0 < abs(postSize) < abs(size)`): `max(0n, mmrRequirement + effectiveTradeLoss + totalFee - preEquity)`
+     * Uses the quoted fill for no-limit trades. For bounded buys, an effective fee ratio
+     * prices the extra fees due at the maximum permitted notional.
      */
     marginForClose(
         amm: Amm,
         tradeParam: TradeParam,
         quotationWithSize: QuotationWithSize,
         maintenanceMarginRatio: number,
-        totalFee: bigint = quotationWithSize.quotation.fee
+        totalFee: bigint = quotationWithSize.quotation.fee,
+        effectiveFeeRatio?: number
     ): bigint {
         if (this.size === ZERO) {
             throw Errors.simulation('PositionNotExist: no open position to close', ErrorCode.MISSING_POSITION);
@@ -229,30 +243,33 @@ export class Position {
             });
         }
 
-        const markPrice = quotationWithSize.quotation.mark;
+        const { mark: markPrice, entryNotional } = quotationWithSize.quotation;
         const preEquity = this.equity(amm, markPrice);
         const postSize = this.size + tradeSize;
-
-        const sign = tradeSize >= ZERO ? 1n : -1n;
-        const limitPrice = tickToWad(tradeParam.limitTick);
-        const worstNotional = wmul(limitPrice, quotationWithSize.baseQuantity);
-        const markNotional = wmul(markPrice, quotationWithSize.baseQuantity);
-        const tradeLoss = sign > ZERO ? worstNotional - markNotional : markNotional - worstNotional;
-        const quotedLoss =
-            sign > ZERO
-                ? quotationWithSize.quotation.entryNotional - markNotional
-                : markNotional - quotationWithSize.quotation.entryNotional;
-        const effectiveTradeLoss = max(tradeLoss, quotedLoss);
-
-        if (postSize === ZERO) {
-            const requiredMargin = effectiveTradeLoss + totalFee - preEquity;
-            return requiredMargin > ZERO ? requiredMargin : ZERO;
+        const isBuy = tradeSize > ZERO;
+        let worstNotional = entryNotional;
+        if (!hasNoTradeLimit(tradeParam)) {
+            const baseQuantity = abs(tradeSize);
+            const limitNumerator = contractTickToWad(tradeParam.limitTick) * baseQuantity;
+            // Invert Oyster.swap's rounded strike price (wdiv) to get the permitted fill notional.
+            if (isBuy) {
+                const maxNotional = (limitNumerator + (baseQuantity - 1n) / 2n) / WAD;
+                worstNotional = max(entryNotional, maxNotional);
+            } else {
+                const minNotional = mulDivRoundingUp(max(ZERO, limitNumerator - baseQuantity / 2n), 1n, WAD);
+                worstNotional = entryNotional < minNotional ? entryNotional : minNotional;
+            }
         }
 
         const remainingValue = wmul(markPrice, abs(postSize));
+        const closedValue = wmul(markPrice, abs(this.size)) - remainingValue;
+        const tradeLoss = isBuy ? worstNotional - closedValue : closedValue - worstNotional;
+        const worstFee =
+            effectiveFeeRatio !== undefined && worstNotional > entryNotional
+                ? max(totalFee, wmulUp(worstNotional, ratioToWad(effectiveFeeRatio)))
+                : totalFee;
         const mmrRequirement = wmulUp(remainingValue, ratioToWad(maintenanceMarginRatio));
-        const requiredMargin = mmrRequirement + effectiveTradeLoss + totalFee - preEquity;
-        return requiredMargin > ZERO ? requiredMargin : ZERO;
+        return max(ZERO, mmrRequirement + tradeLoss + worstFee - preEquity);
     }
 
     /**
