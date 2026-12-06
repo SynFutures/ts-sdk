@@ -1,4 +1,4 @@
-import { encodeFunctionData, zeroAddress } from 'viem';
+import { decodeFunctionData, encodeFunctionData, zeroAddress, type Address } from 'viem';
 import type { TypedWriteRequest } from '@synfutures/viem-kit';
 import { encodeDepositParam } from '@synfutures/perpv3-ts/utils';
 import { PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
@@ -12,9 +12,14 @@ import {
     LoggerFactory as UtilsLoggerFactory,
     TransactionRevertedError as UtilsTransactionRevertedError,
 } from '@synfutures/viem-kit/utils';
-import { CURRENT_GATE_ABI, getABI } from '@synfutures/perpv3-ts/abis';
+import { CURRENT_GATE_ABI, CURRENT_GELATO_RELAY_ROUTER_ABI, getABI } from '@synfutures/perpv3-ts/abis';
 import { createGateParser } from '@synfutures/perpv3-ts/parsers';
-import { GATE_NATIVE_TOKEN_ADDRESS, contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
+import {
+    GATE_NATIVE_TOKEN_ADDRESS,
+    ONE_CLICK_ROUTER_EXECUTE_ABI,
+    contractCallEncoder,
+    type RouterRoute,
+} from '@synfutures/perpv3-ts/frontend';
 
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
 if (!selectedGate.length) throw new Error('Missing current Gate ABI');
@@ -36,6 +41,29 @@ if (encodedDeposit.data !== encodeFunctionData(request) || encodedDeposit.value 
 if (typeof PerpClient !== 'function' || !createGateParser().parseTransaction) {
     throw new Error('Public client or typed parser missing');
 }
+
+const baseRouterRoute = {
+    route: 'router',
+    traderAddress: '0x0000000000000000000000000000000000000001',
+    routerAddress: '0x0000000000000000000000000000000000000002',
+} as const satisfies RouterRoute;
+const subAccountAddress: Address = '0x0000000000000000000000000000000000000003';
+const gelatoRoute = { ...baseRouterRoute, subAccountAddress } satisfies RouterRoute;
+const encodeRouterWithdraw = (route: RouterRoute) =>
+    contractCallEncoder.encodeWithdraw(
+        { tokenAddress: zeroAddress, amount: 1n },
+        { address: zeroAddress, version: 'current' },
+        route
+    );
+const oneClickWithdraw = encodeRouterWithdraw(baseRouterRoute);
+const gelatoWithdraw = encodeRouterWithdraw(gelatoRoute);
+if (
+    decodeFunctionData({ abi: ONE_CLICK_ROUTER_EXECUTE_ABI, data: oneClickWithdraw.data }).functionName !== 'execute' ||
+    decodeFunctionData({ abi: CURRENT_GELATO_RELAY_ROUTER_ABI, data: gelatoWithdraw.data }).functionName !== 'batch'
+) {
+    throw new Error('Implicit router routes must preserve OneClick and legacy Gelato calldata');
+}
+
 export function rejectedWriteRequests() {
     void ({
         address: zeroAddress,
@@ -51,6 +79,10 @@ export function rejectedWriteRequests() {
         functionName: 'balanceOf',
         args: [zeroAddress],
     } satisfies TypedWriteRequest<typeof CURRENT_GATE_ABI, 'deposit'>);
+    // @ts-expect-error OneClick explicitly forbids subaccounts.
+    void ({ ...gelatoRoute, routerType: 'oneClick' } satisfies RouterRoute);
+    // @ts-expect-error Gelato explicitly requires a subaccount.
+    void ({ ...baseRouterRoute, routerType: 'gelato' } satisfies RouterRoute);
 }
 
 // Consumers mix root and subpath imports. Bundling must preserve class and state identity.

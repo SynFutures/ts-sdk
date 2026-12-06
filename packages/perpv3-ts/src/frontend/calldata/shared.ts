@@ -49,17 +49,28 @@ export const requireAddress = (value: Address | undefined, label: string): Addre
     return value;
 };
 
+function getGelatoSubAccount({ routerType, subAccountAddress }: RouterRoute): Address | undefined {
+    switch (routerType) {
+        case undefined:
+            return subAccountAddress;
+        case 'gelato':
+            if (!subAccountAddress) throw Errors.encoding('subAccountAddress is required for routerType "gelato"');
+            return subAccountAddress;
+        case 'oneClick':
+            if (subAccountAddress !== undefined) {
+                throw Errors.encoding('subAccountAddress is forbidden for routerType "oneClick"');
+            }
+            return undefined;
+        default:
+            throw Errors.encoding('Unknown router type');
+    }
+}
+
 export function isDelegated(route?: TransactionRoute): route is Extract<TransactionRoute, { route: 'for' | 'router' }> {
     if (!route) return false;
     if (route.route === 'router') {
         requireAddress(route.routerAddress, 'routerAddress');
-        if (route.routerType === 'gelato') {
-            requireAddress(route.subAccountAddress, 'subAccountAddress');
-        } else if (route.routerType !== undefined && route.routerType !== 'oneClick') {
-            throw Errors.encoding('Unknown router type');
-        } else if (route.subAccountAddress) {
-            throw Errors.encoding('subAccountAddress requires routerType "gelato"');
-        }
+        getGelatoSubAccount(route);
     } else if (route.routerAddress || route.subAccountAddress || route.routerType) {
         throw Errors.encoding('Router addresses require the router route');
     }
@@ -73,13 +84,14 @@ export function isDelegated(route?: TransactionRoute): route is Extract<Transact
 }
 
 export function encodeRouterSingleCall(route: RouterRoute, target: Address, calldata: Hex): TransactionParam {
-    if (route.routerType === 'gelato') {
+    const subAccount = getGelatoSubAccount(route);
+    if (subAccount !== undefined) {
         return {
             to: route.routerAddress,
             data: encodeFunctionData({
                 abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
                 functionName: 'batch',
-                args: [route.subAccountAddress, route.traderAddress, target, calldata, false],
+                args: [subAccount, route.traderAddress, target, calldata, false],
             }),
             value: 0n,
         };
@@ -101,13 +113,14 @@ export function encodeRouterMulticall(
     targets: readonly Address[],
     callDatas: readonly Hex[]
 ): TransactionParam {
-    if (route.routerType === 'gelato') {
+    const subAccount = getGelatoSubAccount(route);
+    if (subAccount !== undefined) {
         return {
             to: route.routerAddress,
             data: encodeFunctionData({
                 abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
                 functionName: 'batchMulticall',
-                args: [route.subAccountAddress, route.traderAddress, targets, callDatas, false],
+                args: [subAccount, route.traderAddress, targets, callDatas, false],
             }),
             value: 0n,
         };

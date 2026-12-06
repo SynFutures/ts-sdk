@@ -86,7 +86,7 @@ describe('frontend calldata encoding', () => {
         expect(decodeInstrument(tx.data)).toEqual({ functionName: 'trade', args: [tradeArgs] });
     });
 
-    it('routes a tradeFor call through OneClickRouter.execute by default and GelatoRelayRouter when opted in', () => {
+    it('routes tradeFor through OneClickRouter.execute without a subaccount', () => {
         const oneClickTx = contractCallEncoder.encodeMarketOrder(marketParam, {
             route: 'router',
             traderAddress,
@@ -106,10 +106,19 @@ describe('frontend calldata encoding', () => {
             functionName: 'tradeFor',
             args: [traderAddress, tradeArgs],
         });
+        expect(
+            contractCallEncoder.encodeMarketOrder(marketParam, {
+                route: 'router',
+                routerType: 'oneClick',
+                traderAddress,
+                routerAddress,
+            })
+        ).toEqual(oneClickTx);
+    });
 
+    it('routes legacy tradeFor calls through GelatoRelayRouter.batchMulticall with a subaccount', () => {
         const tx = contractCallEncoder.encodeMarketOrder(marketParam, {
             route: 'router',
-            routerType: 'gelato',
             traderAddress,
             subAccountAddress,
             routerAddress,
@@ -132,6 +141,15 @@ describe('frontend calldata encoding', () => {
             false,
         ]);
         expect(decodeInstrument(callDatas[0])).toEqual({ functionName: 'tradeFor', args: [traderAddress, tradeArgs] });
+        expect(
+            contractCallEncoder.encodeMarketOrder(marketParam, {
+                route: 'router',
+                routerType: 'gelato',
+                traderAddress,
+                subAccountAddress,
+                routerAddress,
+            })
+        ).toEqual(tx);
     });
 
     it('requires a trader address for for-calls', () => {
@@ -307,34 +325,35 @@ describe('frontend calldata encoding', () => {
                           message: { deadline: string; owner: string; spender: string; value: string };
                       }
                     | undefined;
+                const mockProvider = {
+                    request: async ({ method, params: rpcParams }: { method: string; params?: unknown }) => {
+                        if (method === 'eth_call') {
+                            const [call] = rpcParams as [{ data: string }];
+                            if (call.data === toFunctionSelector('DOMAIN_SEPARATOR()')) {
+                                return domainSeparator({
+                                    domain: {
+                                        name: 'Mock token',
+                                        version: tokenVersion,
+                                        chainId: 8453,
+                                        verifyingContract: tokenAddress,
+                                    },
+                                });
+                            }
+                            return call.data === toFunctionSelector('name()')
+                                ? encodeAbiParameters([{ type: 'string' }], ['Mock token'])
+                                : encodeAbiParameters([{ type: 'uint256' }], [2n]);
+                        }
+                        if (method === 'eth_signTypedData_v4') {
+                            const [, typedData] = rpcParams as [string, string];
+                            signed = JSON.parse(typedData);
+                            return `${r}${s.slice(2)}1b`;
+                        }
+                        throw new Error('Unexpected RPC method ' + method);
+                    },
+                };
                 const walletClient = createWalletClient({
                     account: ownerAddress,
-                    transport: custom({
-                        request: async ({ method, params: rpcParams }) => {
-                            if (method === 'eth_call') {
-                                const [call] = rpcParams as [{ data: string }];
-                                if (call.data === toFunctionSelector('DOMAIN_SEPARATOR()')) {
-                                    return domainSeparator({
-                                        domain: {
-                                            name: 'Mock token',
-                                            version: tokenVersion,
-                                            chainId: 8453,
-                                            verifyingContract: tokenAddress,
-                                        },
-                                    });
-                                }
-                                return call.data === toFunctionSelector('name()')
-                                    ? encodeAbiParameters([{ type: 'string' }], ['Mock token'])
-                                    : encodeAbiParameters([{ type: 'uint256' }], [2n]);
-                            }
-                            if (method === 'eth_signTypedData_v4') {
-                                const [, typedData] = rpcParams as [string, string];
-                                signed = JSON.parse(typedData);
-                                return `${r}${s.slice(2)}1b`;
-                            }
-                            throw new Error('Unexpected RPC method ' + method);
-                        },
-                    }),
+                    transport: custom(mockProvider, { retryCount: 0 }),
                 });
                 const signing = signErc20PermitTypedData({
                     ...params,

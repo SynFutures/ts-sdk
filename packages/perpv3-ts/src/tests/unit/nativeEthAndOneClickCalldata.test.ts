@@ -8,7 +8,8 @@ import {
     normalizeGateTokenAddress,
 } from '../../frontend';
 import { GATE_NATIVE_TOKEN_ADDRESS, ONE_CLICK_ROUTER_EXECUTE_ABI } from '../../index';
-import { ParamsEncodeError, PERP_EXPIRY, Side, UserSetting, ValidationError } from '../../types';
+import { createGateParser } from '../../parsers';
+import { ParamsEncodeError, PERP_EXPIRY, Side, UserSetting } from '../../types';
 import {
     decodeAddParam,
     decodeBatchPlaceParam,
@@ -122,6 +123,31 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
         }
     );
 
+    it.each([false, true])('round-trips native transfers with ERC-20 metadata resolver enabled: %s', async (lookup) => {
+        const getTokenInfo = jest.fn(async (token: string) => {
+            throw new Error(`Unknown ERC-20 token ${token}`);
+        });
+        const { parseTransaction } = createGateParser({
+            nativeTokenAddress: zeroAddress,
+            getTokenInfo: lookup ? getTokenInfo : undefined,
+        });
+        if (!parseTransaction) throw new Error('Gate transaction parser is missing');
+
+        const param = { tokenAddress: zeroAddress, amount: 10n ** 18n };
+        const transfers = [
+            ['deposit', contractCallEncoder.encodeDeposit(param, gate)],
+            ['withdraw', contractCallEncoder.encodeWithdraw(param, gate)],
+        ] as const;
+        for (const [functionName, tx] of transfers) {
+            const decoded = decodeGate(tx.data);
+            if (decoded.functionName !== functionName) throw new Error(`Expected ${functionName}`);
+            await expect(parseTransaction(decoded)).resolves.toBe(
+                `${functionName}(arg: { token: ${GATE_NATIVE_TOKEN_ADDRESS.toLowerCase()}, quantity: 1 NATIVE })`
+            );
+        }
+        expect(getTokenInfo).not.toHaveBeenCalled();
+    });
+
     it('keeps WETH and ERC-20 tokens un-aliased with value = 0n on direct and delegated deposits/withdrawals', () => {
         for (const erc20 of [baseWethAddress, usdcAddress]) {
             expect(isGateNativeToken(erc20)).toBe(false);
@@ -210,7 +236,6 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
 
             const gelatoWithdraw = contractCallEncoder.encodeWithdraw({ tokenAddress: alias, amount }, gate, {
                 route: 'router',
-                routerType: 'gelato',
                 traderAddress,
                 routerAddress,
                 subAccountAddress,
@@ -230,6 +255,15 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
                 functionName: 'withdrawFor',
                 args: [traderAddress, expectedWithdrawArg],
             });
+            expect(
+                contractCallEncoder.encodeWithdraw({ tokenAddress: alias, amount }, gate, {
+                    route: 'router',
+                    routerType: 'gelato',
+                    traderAddress,
+                    routerAddress,
+                    subAccountAddress,
+                })
+            ).toEqual(gelatoWithdraw);
         }
     );
 
@@ -310,12 +344,9 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
         expect(gelatoTx).toMatchObject({ to: routerAddress, value: 0n });
         expect(decodeGelato(gelatoTx.data).functionName).toBe('batchMulticall');
 
-        expect(() =>
-            contractCallEncoder.encodeCrossLimitOrder(crossParam, {
-                route: 'for',
-                traderAddress,
-            })
-        ).toThrow(ValidationError);
+        const innerTx = contractCallEncoder.encodeCrossLimitOrder(crossParam, { route: 'for', traderAddress });
+        expect(innerTx).toMatchObject({ to: instrumentAddress, value: 0n });
+        expect(decodeInstrument(innerTx.data)).toEqual({ functionName: 'multicall', args: [calldataList] });
     });
 
     it('routes placeFor, adjustMargin tradeFor, batchPlaceFor, addFor, removeFor, and batched cancelFor via OneClickRouter.execute', () => {
@@ -522,11 +553,21 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
         expect(() =>
             contractCallEncoder.encodeMarketOrder(marketParam, {
                 route: 'router',
+                routerType: 'oneClick',
                 traderAddress,
                 routerAddress,
                 subAccountAddress,
             } as never)
-        ).toThrow('subAccountAddress requires routerType "gelato"');
+        ).toThrow(ParamsEncodeError);
+
+        expect(() =>
+            contractCallEncoder.encodeMarketOrder(marketParam, {
+                route: 'router',
+                routerType: 'gelato',
+                traderAddress,
+                routerAddress,
+            } as never)
+        ).toThrow(ParamsEncodeError);
 
         expect(() =>
             contractCallEncoder.encodeMarketOrder(marketParam, {
@@ -682,7 +723,19 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
         ).toThrow(ParamsEncodeError);
     });
 
-    it.each(['SHORT', '123456789', '\u0100B123456', 'AB12345€'])(
+    it('packs a six-byte UTF-8 channel even when it occupies five UTF-16 code units', () => {
+        const [page0] = encodeTradeParam({
+            expiry: PERP_EXPIRY,
+            size: 1n,
+            amount: 1n,
+            limitTick: 0,
+            deadline,
+            referralCode: 'ABé1234',
+        });
+        expect(top64Bits(page0)).toBe(0x4142c3a931323334n);
+    });
+
+    it.each(['A', 'ABé123', 'ABé12345', '123456789', '\u0100B123456', '😀123456', 'AB12345€'])(
         'rejects malformed referralCode %s',
         (referralCode) => {
             expect(() =>

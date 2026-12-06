@@ -1,68 +1,43 @@
-# PR #68 — Gate native token normalization, `referralCode` / `limitStabilityFeeRatio` bit-packing, and `OneClickRouter` calldata
+# PR #68 — Gate native ETH and OneClickRouter calldata
 
-- Repository: `SynFutures/ts-sdk`
-- PR URL: [PR #68](https://github.com/SynFutures/ts-sdk/pull/68)
-- Branch: `fix/native-eth-and-oneclick-calldata`
-- Base: `main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`)
-- Code commit SHA: `a374a66484e8ce574f3808314cd35c7215e85255`
-- Examined on: `2026-12-06` (`Asia/Shanghai`)
+[SynFutures/ts-sdk PR #68](https://github.com/SynFutures/ts-sdk/pull/68) targets `main` from `fix/native-eth-and-oneclick-calldata`. Tier 1 Round 1 is recorded as a working-tree update to `92f7cfa` against `origin/main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`).
 
-## Summary and design reasoning
+## Behavior
 
-### Verified implementation facts
+- **Router selection.** The SDK infers Gelato from `subAccountAddress`, preserving the 1.0.1 route shape and its `batch` and `batchMulticall` calldata. With no subaccount, it uses `OneClickRouter.execute`. Explicit `'gelato'` requires a subaccount and explicit `'oneClick'` forbids one. The SDK rejects both invalid combinations in TypeScript and at runtime.
+- **Cross-limit orders.** OneClick forwards separate `tradeFor` and `placeFor` calls with ERC-2771 trader suffixes. `route: 'for'` returns the inner `Instrument.multicall` expected by external Gelato wrappers using the relay contracts from `@synfutures/v3-contracts@0.0.2`. Use `route: 'router'` for OneClick because its Instrument reverts with `NotAllowedViaHandler()` when the handler forwards an inner multicall.
+- **Native ETH.** The encoder packs the Gate sentinel `0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF` for native token aliases. The parser recognizes the sentinel and a configured native token address without asking for token metadata. Direct deposits set `value` to the deposit amount. OneClick's nonpayable `execute` can forward native `withdrawFor` with zero value because Gate unwraps WETH and sends ETH to the trader.
+- **Packed parameters.** The optional Base `limitStabilityFeeRatio` goes in bits 88–103 of the first trade word. `referralCode` goes in bits 192–255 as two one-byte prefix fields followed by six UTF-8 bytes. `ABé1234` packs as `0x4142c3a931323334`, matching the eight bytes read by `go-backend`.
+- **Wave 1 scope.** PR #68 owns the calldata and encoding changes, the local Gate native-token predicate, and their tests and release note. PR #66 owns the Gate error parsers and Instrument ABIs. The devnet fixture uses local ABI fragments and the package still depends on `@synfutures/v3-contracts@^0.0.2`.
 
-1. **Gate native token sentinel (`v3-contracts` `LibConst.sol:14`, `Gate.sol:248-328`)**:
-    - `Gate._pullFund` and `Gate._executeWithdraw` check `token == LibConst.NATIVE_TOKEN_ADDRESS` (`0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF`), not `address(0)` (`zeroAddress`) or `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` (`ethAddress`).
-    - On `main`, `encodeDepositTransaction` and `encodeWithdrawTransaction` packed the caller's raw `param.tokenAddress` directly into `encodeDepositParam` / `encodeWithdrawParam`, and `param.tokenAddress.toLowerCase() === ethAddress` was always `false` because `viem`'s `ethAddress` constant is mixed-case checksummed.
-    - `OneClickRouter.execute` (`OneClickRouter.sol:58-79`) is `nonpayable` and forwards `target.call(abi.encodePacked(calldataList[i], user))` with zero ETH value, while `Gate.depositFor` (`Gate.sol:115-118`) enforces `onlyHandler` + `_requireForwarderContext(trader)` and `_pullFund` reverts with `InvalidMsgValue()` when `msg.value != quantity`. Delegated native `depositFor` is therefore unsupported on-chain, whereas delegated native `withdrawFor` succeeds with `value = 0n` because `Gate` unwraps `weth` internally and sends native token to `payable(trader)`.
-2. **Delegated router & `CrossLimitOrder` execution (`OneClickRouter.sol:58`, `Instrument.sol:150`)**:
-    - `Instrument.multicall` reverts with `NotAllowedViaHandler()` whenever `msg.sender == handler` (`OneClickRouter`), while `*For` methods revert with `NotHandler()` unless `msg.sender == handler`. Encoding delegated `[tradeFor, placeFor]` via `Instrument.multicall` (`calldata/instrument.ts:361` on `main`) is guaranteed to revert for every caller.
-    - `OneClickRouter.execute(user, contractList, calldataList)` executes multiple target calls atomically with ERC-2771 `user` suffixes without requiring a Gelato `subAccountAddress`.
-3. **Packed `page0` bit layout (`IInstrument.sol`, `LibCalldata.sol`, `go-backend` `trader_order_ctl.go:1827-1834`)**:
-    - Base `TradeParam` `page0` packs `uint16 limitStabilityFeeRatio` into `bits 88..103` (`<< 88n`, default `0`).
-    - `TradeParam`, `PlaceParam`, `AdjustParam`, `AddParam`, and `BatchPlaceParam` pack an optional 8-byte `referralCode` (`uint8` platform byte, `uint8` wallet byte, and 6 UTF-8 channel bytes) big-endian into `bits 192..255` (`<< 192n`). Shifting exact bytes via `bigint` avoids the odd-nibble truncation bug when byte `0` or byte `1` is `0x00` (where bare `toHex(0n)` yields `'0x0'`).
-
-### Alternatives considered and decisions
-
-- **Router route discrimination (`routerType?: 'oneClick' | 'gelato'`)**: Kept `route: 'router'` defaulting to `'oneClick'` (`{ route: 'router', traderAddress, routerAddress }`) because SynFutures V3 and Monad deployments use `OneClickRouter` (`subAccountAddress` does not exist in `OneClickRouter.execute`), while preserving legacy `GelatoRelayRouter` (`batch` / `batchMulticall`) as an explicit opt-in via `{ route: 'router', routerType: 'gelato', traderAddress, routerAddress, subAccountAddress }`. Passing `subAccountAddress` without `routerType: 'gelato'` is rejected at both compile time and runtime so callers cannot accidentally mis-encode a Gelato call as `OneClickRouter.execute`.
-- **ABI boundary isolation**: Defined the minimal `ONE_CLICK_ROUTER_EXECUTE_ABI` inside `packages/perpv3-ts/src/frontend/calldata/shared.ts` (and re-exported from `calldata/types.ts` -> `frontend` -> root) so PR `#68` (`S2`) stays 100% file-disjoint from PR `#66` (`S1` under `src/abis/**`) and `S3`/`S4` (`src/types/*`, `src/actions/*`, `src/math.ts`).
-
-## Calldata normalization and routing flow
+## Calldata normalization and routing
 
 ```mermaid
-%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 18, "rankSpacing": 28}}}%%
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 18, "rankSpacing": 24}, "themeCSS": ".edgeLabel rect { opacity: 1; fill: #f1f5f9; } .edgeLabel text { fill: #0f172a; }"}}%%
 flowchart LR
-    classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
-    classDef newNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
-    classDef errNode fill:#fee2e2,stroke:#dc2626,color:#0f172a,stroke-width:1.5px,font-size:11px
-    classDef retNode fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef step fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
+    SDK["SDK encoder\nPack parameters"]:::step
+    ROUTER["Gelato /\nOneClick"]:::step
+    TARGET["Gate /\nInstrument"]:::step
 
-    INP["Caller Params\nnative alias / ERC20\nreferral + fee bits"]:::chgNode
-    NRM["Normalize & Pack\n0x1d6B... sentinel\nreject native depFor"]:::errNode
-    RTR["OneClickRouter.execute\n[target], [*For data]\ngelato opt-in kept"]:::newNode
-    CHAIN["Gate / Instrument\ndirect msg.value\nor ERC-2771 suffix"]:::retNode
-
-    INP -->|"validate"| NRM
-    NRM -->|"route: router"| RTR
-    RTR -->|"value: 0n"| CHAIN
+    SDK -->|"Direct or router"| ROUTER
+    ROUTER -->|"Execute / *For"| TARGET
 
     linkStyle default font-size:11px
 ```
 
-## Implemented changes
+## Implementation diffs
 
-All diffs below are taken from commit `a374a66484e8ce574f3808314cd35c7215e85255` against `main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`).
+The following production diffs are generated against `origin/main`.
 
-### 1. Native token sentinel, `ONE_CLICK_ROUTER_EXECUTE_ABI`, and router helpers (`packages/perpv3-ts/src/frontend/calldata/shared.ts`)
-
-Adds `GATE_NATIVE_TOKEN_ADDRESS`, `ONE_CLICK_ROUTER_EXECUTE_ABI`, case-insensitive `normalizeGateTokenAddress`, strict `routerType` validation in `isDelegated`, and `encodeRouterSingleCall` / `encodeRouterMulticall`:
+### Router options and wrappers
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/shared.ts b/packages/perpv3-ts/src/frontend/calldata/shared.ts
-index 7a4cd83..6f38246 100644
+index 7a4cd83..b17e60a 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/shared.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/shared.ts
-@@ -1,6 +1,46 @@
+@@ -1,5 +1,45 @@
 -import type { TransactionRoute } from './types';
 -import type { Address } from 'viem';
 +import { encodeFunctionData, ethAddress, isAddress, zeroAddress, type Address, type Hex } from 'viem';
@@ -110,37 +85,49 @@ index 7a4cd83..6f38246 100644
 +}
 
  export const requireAddress = (value: Address | undefined, label: string): Address => {
-     if (!value) {
-@@ -13,8 +53,14 @@ export function isDelegated(route?: TransactionRoute): route is Extract<Transact
+@@ -10,10 +50,27 @@ export const requireAddress = (value: Address | undefined, label: string): Addre
+ };
+
++function getGelatoSubAccount({ routerType, subAccountAddress }: RouterRoute): Address | undefined {
++    switch (routerType) {
++        case undefined:
++            return subAccountAddress;
++        case 'gelato':
++            if (!subAccountAddress) throw Errors.encoding('subAccountAddress is required for routerType "gelato"');
++            return subAccountAddress;
++        case 'oneClick':
++            if (subAccountAddress !== undefined) {
++                throw Errors.encoding('subAccountAddress is forbidden for routerType "oneClick"');
++            }
++            return undefined;
++        default:
++            throw Errors.encoding('Unknown router type');
++    }
++}
++
+ export function isDelegated(route?: TransactionRoute): route is Extract<TransactionRoute, { route: 'for' | 'router' }> {
      if (!route) return false;
      if (route.route === 'router') {
          requireAddress(route.routerAddress, 'routerAddress');
 -        requireAddress(route.subAccountAddress, 'subAccountAddress');
 -    } else if (route.routerAddress || route.subAccountAddress) {
-+        if (route.routerType === 'gelato') {
-+            requireAddress(route.subAccountAddress, 'subAccountAddress');
-+        } else if (route.routerType !== undefined && route.routerType !== 'oneClick') {
-+            throw Errors.encoding('Unknown router type');
-+        } else if (route.subAccountAddress) {
-+            throw Errors.encoding('subAccountAddress requires routerType "gelato"');
-+        }
++        getGelatoSubAccount(route);
 +    } else if (route.routerAddress || route.subAccountAddress || route.routerType) {
          throw Errors.encoding('Router addresses require the router route');
      }
-     if (route.route === 'for' || route.route === 'router') {
-@@ -25,3 +71,55 @@ export function isDelegated(route?: TransactionRoute): route is Extract<Transact
-     if (route.route !== 'direct') throw Errors.encoding('Unknown transaction route');
+@@ -26,2 +83,56 @@ export function isDelegated(route?: TransactionRoute): route is Extract<Transact
      return false;
  }
 +
 +export function encodeRouterSingleCall(route: RouterRoute, target: Address, calldata: Hex): TransactionParam {
-+    if (route.routerType === 'gelato') {
++    const subAccount = getGelatoSubAccount(route);
++    if (subAccount !== undefined) {
 +        return {
 +            to: route.routerAddress,
 +            data: encodeFunctionData({
 +                abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
 +                functionName: 'batch',
-+                args: [route.subAccountAddress, route.traderAddress, target, calldata, false],
++                args: [subAccount, route.traderAddress, target, calldata, false],
 +            }),
 +            value: 0n,
 +        };
@@ -162,13 +149,14 @@ index 7a4cd83..6f38246 100644
 +    targets: readonly Address[],
 +    callDatas: readonly Hex[]
 +): TransactionParam {
-+    if (route.routerType === 'gelato') {
++    const subAccount = getGelatoSubAccount(route);
++    if (subAccount !== undefined) {
 +        return {
 +            to: route.routerAddress,
 +            data: encodeFunctionData({
 +                abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
 +                functionName: 'batchMulticall',
-+                args: [route.subAccountAddress, route.traderAddress, targets, callDatas, false],
++                args: [subAccount, route.traderAddress, targets, callDatas, false],
 +            }),
 +            value: 0n,
 +        };
@@ -184,18 +172,123 @@ index 7a4cd83..6f38246 100644
 +        value: 0n,
 +    };
 +}
+diff --git a/packages/perpv3-ts/src/frontend/calldata/types.ts b/packages/perpv3-ts/src/frontend/calldata/types.ts
+index 07adc60..401a54e 100644
+--- a/packages/perpv3-ts/src/frontend/calldata/types.ts
++++ b/packages/perpv3-ts/src/frontend/calldata/types.ts
+@@ -3,4 +3,11 @@ import type { Address, Hex } from 'viem';
+ import { Side, UserSetting } from '../../types';
+
++export {
++    GATE_NATIVE_TOKEN_ADDRESS,
++    ONE_CLICK_ROUTER_EXECUTE_ABI,
++    isGateNativeToken,
++    normalizeGateTokenAddress,
++} from './shared';
++
+ /**
+  * Transaction parameters returned by all encoding methods
+@@ -15,8 +22,41 @@ export interface TransactionParam {
+ }
+
++export type RouterType = 'oneClick' | 'gelato';
++
++export type OneClickRouterRoute = {
++    route: 'router';
++    routerType?: 'oneClick';
++    traderAddress: Address;
++    routerAddress: Address;
++    subAccountAddress?: never;
++};
++
++export type GelatoRouterRoute = {
++    route: 'router';
++    /** Routes with a subaccount default to Gelato for compatibility with 1.0.1. */
++    routerType?: 'gelato';
++    traderAddress: Address;
++    routerAddress: Address;
++    subAccountAddress: Address;
++};
++
++export type RouterRoute = OneClickRouterRoute | GelatoRouterRoute;
++
+ export type TransactionRoute =
+-    | { route: 'direct'; traderAddress?: never; routerAddress?: never; subAccountAddress?: never }
+-    | { route: 'for'; traderAddress: Address; routerAddress?: never; subAccountAddress?: never }
+-    | { route: 'router'; traderAddress: Address; routerAddress: Address; subAccountAddress: Address };
++    | {
++          route: 'direct';
++          routerType?: never;
++          traderAddress?: never;
++          routerAddress?: never;
++          subAccountAddress?: never;
++      }
++    | {
++          route: 'for';
++          routerType?: never;
++          traderAddress: Address;
++          routerAddress?: never;
++          subAccountAddress?: never;
++      }
++    | RouterRoute;
+
+ export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number };
+@@ -37,4 +77,6 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
+     limitTick: number;
+     userSetting: UserSetting;
++    limitStabilityFeeRatio?: number;
++    referralCode?: string;
+ }
+
+@@ -53,4 +95,5 @@ export interface LimitOrderEncodingParam extends InstrumentEncodingBaseParam {
+     tick: number;
+     userSetting: UserSetting;
++    referralCode?: string;
+ }
+
+@@ -80,4 +123,5 @@ export interface AdjustMarginEncodingParam extends InstrumentEncodingBaseParam {
+     margin: bigint; // Margin amount to adjust, netSize: param.margin * sideSign(by transferIn)
+     userSetting: UserSetting;
++    referralCode?: string;
+ }
+
+@@ -97,4 +141,5 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
+     ratios: number[]; // Size distribution ratios (must sum to 10000)
+     userSetting: UserSetting;
++    referralCode?: string;
+ }
+
+@@ -119,7 +164,14 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
+     orderMargin: bigint; // Margin for limit order
+     userSetting: UserSetting;
++    limitStabilityFeeRatio?: number;
++    referralCode?: string;
+ }
+
+ export interface CrossLimitOrderEncoder {
++    /**
++     * Use `route: 'for'` to build an inner Instrument.multicall for an external Gelato wrapper.
++     * Use `route: 'router'` for OneClickRouter, whose Instrument rejects handler multicalls
++     * with `NotAllowedViaHandler()`.
++     */
+     encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+ }
+@@ -148,4 +200,5 @@ export interface AddLiquidityEncodingParam extends InstrumentEncodingBaseParam {
+     limitTicks: number; // use encodeLiquidityLimitTicks to get it from sqrtPX96 and slippage
+     userSetting: UserSetting;
++    referralCode?: string;
+ }
+
 ```
 
-### 2. Gate deposit/withdraw normalization and nonpayable `depositFor` rejection (`packages/perpv3-ts/src/frontend/calldata/account.ts`)
-
-Normalizes native aliases to `0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF` before packing `deposit` / `withdraw`, sets `value = param.amount` strictly on direct native deposits (`0n` otherwise), and rejects delegated native `depositFor`:
+### Gate encoding and parsing
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/account.ts b/packages/perpv3-ts/src/frontend/calldata/account.ts
 index cb5a3d5..7fcd5a7 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/account.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/account.ts
-@@ -1,26 +1,35 @@
+@@ -1,9 +1,18 @@
 -import { encodeFunctionData, ethAddress, zeroAddress } from 'viem';
 +import { encodeFunctionData } from 'viem';
  import type { ContractDeployment } from '../../abis';
@@ -217,8 +310,7 @@ index cb5a3d5..7fcd5a7 100644
 +
  export function encodeDepositTransaction(
      param: DepositEncodingParam,
-     gate: ContractDeployment,
-     options?: TransactionRoute
+@@ -12,14 +21,14 @@ export function encodeDepositTransaction(
  ): TransactionParam {
      const gateAddr = gate.address;
 -    const subAccountAddress = options?.subAccountAddress;
@@ -240,9 +332,7 @@ index cb5a3d5..7fcd5a7 100644
 +        }
          const traderAddress = options.traderAddress;
          const depositForCalldata = encodeFunctionData({
-             abi: CURRENT_GATE_ABI,
-@@ -28,24 +37,14 @@ export function encodeDepositTransaction(
-             args: [traderAddress, depositArg],
+@@ -29,16 +38,6 @@ export function encodeDepositTransaction(
          });
 
 -        if (subAccountAddress && routerAddress) {
@@ -261,25 +351,21 @@ index cb5a3d5..7fcd5a7 100644
 +            return encodeRouterSingleCall(options, gateAddr, depositForCalldata);
          }
 
-         return {
+@@ -46,5 +45,5 @@ export function encodeDepositTransaction(
              to: gateAddr,
              data: depositForCalldata,
 -            value,
 +            value: 0n,
          };
      }
-
-@@ -58,7 +57,7 @@ export function encodeDepositTransaction(
-     return {
+@@ -59,5 +58,5 @@ export function encodeDepositTransaction(
          to: gateAddr,
          data: calldata,
 -        value,
 +        value: isNativeToken ? param.amount : 0n,
      };
  }
-
-@@ -68,10 +67,8 @@ export function encodeWithdrawTransaction(
-     options?: TransactionRoute
+@@ -69,8 +68,6 @@ export function encodeWithdrawTransaction(
  ): TransactionParam {
      const gateAddr = gate.address;
 -    const subAccountAddress = options?.subAccountAddress;
@@ -290,9 +376,7 @@ index cb5a3d5..7fcd5a7 100644
 +    const withdrawArg = encodeWithdrawParam(tokenAddress, param.amount);
 
      if (isDelegated(options)) {
-         if (gate.version === 'legacy') throw new Error('Legacy Gate does not support delegated transfers');
-@@ -82,18 +79,8 @@ export function encodeWithdrawTransaction(
-             args: [traderAddress, withdrawArg],
+@@ -83,16 +80,6 @@ export function encodeWithdrawTransaction(
          });
 
 -        if (subAccountAddress && routerAddress) {
@@ -311,20 +395,67 @@ index cb5a3d5..7fcd5a7 100644
 +            return encodeRouterSingleCall(options, gateAddr, withdrawForCalldata);
          }
 
-         return {
+diff --git a/packages/perpv3-ts/src/parsers/gate.ts b/packages/perpv3-ts/src/parsers/gate.ts
+index 088a988..686e26d 100644
+--- a/packages/perpv3-ts/src/parsers/gate.ts
++++ b/packages/perpv3-ts/src/parsers/gate.ts
+@@ -19,6 +19,9 @@ function stringify(values: readonly unknown[]): string {
+
+ function isNative(token: string, deps?: ParserDeps): boolean {
+-    if (!deps?.nativeTokenAddress) return false;
+-    return token.toLowerCase() === deps.nativeTokenAddress.toLowerCase();
++    const address = token.toLowerCase();
++    // Gate packs LibConst.NATIVE_TOKEN_ADDRESS even when the network uses another native alias.
++    return (
++        address === '0x1d6b1d2ad091bec4aae6a131c92008701531fdaf' || address === deps?.nativeTokenAddress?.toLowerCase()
++    );
+ }
+
 ```
 
-### 3. Delegated `Instrument` routing and `CrossLimitOrder` multicall guard (`packages/perpv3-ts/src/frontend/calldata/instrument.ts`)
-
-Threads `referralCode` and `limitStabilityFeeRatio` into `encode*Param`, routes `route: 'router'` through `OneClickRouter.execute` by default, and blocks `route: 'for'` on `encodeCrossLimitOrderTransaction` so delegated `[tradeFor, placeFor]` never calls `Instrument.multicall`:
+### Instrument routing
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/instrument.ts b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
-index 671aa82..6ebb3b0 100644
+index 671aa82..0240ad9 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/instrument.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
-@@ -56,37 +50,21 @@ function encodeInstrumentMulticall(instrumentAddress: Address, callDatas: readon
- }
+@@ -1,17 +1,5 @@
+ import { encodeFunctionData, type Address, type Hex } from 'viem';
+-import { getABI, CURRENT_GELATO_RELAY_ROUTER_ABI, CURRENT_INSTRUMENT_ABI } from '../../abis';
+-import {
+-    Errors,
+-    ErrorCode,
+-    MAX_CANCEL_ORDER_COUNT,
+-    Side,
+-    type AddParam,
+-    type AdjustParam,
+-    type BatchPlaceParam,
+-    type FillParam,
+-    type PlaceParam,
+-    type RemoveParam,
+-    type TradeParam,
+-} from '../../types';
++import { getABI, CURRENT_INSTRUMENT_ABI } from '../../abis';
++import { Errors, ErrorCode, MAX_CANCEL_ORDER_COUNT, Side, type FillParam, type RemoveParam } from '../../types';
+ import {
+     encodeAddParam,
+@@ -23,7 +11,13 @@ import {
+     encodeRemoveParam,
+     encodeTradeParam,
++    type EncodeAddParam,
++    type EncodeAdjustParam,
++    type EncodeBatchPlaceParam,
++    type EncodePlaceParam,
++    type EncodeTradeParam,
+ } from '../../utils/encode';
+-import { isDelegated } from './shared';
++import { encodeRouterMulticall, isDelegated } from './shared';
+ import type {
++    RouterRoute,
+     TransactionRoute,
+     AddLiquidityEncodingParam,
+@@ -57,35 +51,19 @@ function encodeInstrumentMulticall(instrumentAddress: Address, callDatas: readon
 
  function encodeRouterBatchTransaction(
 -    routerAddress: Address,
@@ -346,7 +477,7 @@ index 671aa82..6ebb3b0 100644
  }
 
 -/** Sends a `*For` instrument call directly, or through the router when a sub-account and router are configured. */
-+/** Sends a `*For` instrument call directly, or through the configured router (`OneClickRouter` by default). */
++/** Encodes a `*For` instrument call, with a router wrapper when requested. */
  function encodeForCallTransaction(
      instrumentAddress: Address,
 -    traderAddress: Address,
@@ -366,44 +497,148 @@ index 671aa82..6ebb3b0 100644
 +        return encodeRouterBatchTransaction(route, [instrumentAddress], [calldata]);
      }
 
-     return toTransactionParam(instrumentAddress, calldata);
-@@ -313,7 +285,6 @@ export function encodeCrossLimitOrderTransaction(
-     param: CrossLimitOrderEncodingParam,
+@@ -100,5 +78,5 @@ export function encodeMarketOrderTransaction(
+     const signedSize = param.baseQuantity * sideSign;
+     const deadline = param.userSetting.getDeadline();
+-    const tradeParam: TradeParam = {
++    const tradeParam: EncodeTradeParam = {
+         expiry: param.expiry,
+         size: signedSize,
+@@ -106,4 +84,6 @@ export function encodeMarketOrderTransaction(
+         limitTick: param.limitTick,
+         deadline,
++        limitStabilityFeeRatio: param.limitStabilityFeeRatio,
++        referralCode: param.referralCode,
+     };
+     const txArgs = encodeTradeParam(tradeParam);
+@@ -116,5 +96,5 @@ export function encodeMarketOrderTransaction(
+             args: [traderAddress, txArgs],
+         });
+-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
++        return encodeForCallTransaction(param.instrument.address, calldata, options);
+     }
+
+@@ -136,5 +116,5 @@ export function encodeLimitOrderTransaction(
+     const signedSize = param.baseQuantity * sideSign;
+     const deadline = param.userSetting.getDeadline();
+-    const placeParam: PlaceParam = {
++    const placeParam: EncodePlaceParam = {
+         expiry: param.expiry,
+         size: signedSize,
+@@ -142,4 +122,5 @@ export function encodeLimitOrderTransaction(
+         tick: param.tick,
+         deadline,
++        referralCode: param.referralCode,
+     };
+     const txArgs = encodePlaceParam(placeParam);
+@@ -149,5 +130,4 @@ export function encodeLimitOrderTransaction(
+         return encodeForCallTransaction(
+             param.instrument.address,
+-            traderAddress,
+             encodeFunctionData({
+                 abi: getABI(param.instrument.version, 'Instrument'),
+@@ -173,5 +153,5 @@ export function encodeCancelOrderTransaction(
+     options?: CancelOrderEncodingOptions
+ ): TransactionParam {
+-    const { subAccountAddress, routerAddress, maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
++    const { maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
+     if (!Number.isInteger(maxCancelCount) || maxCancelCount < 1 || maxCancelCount > MAX_CANCEL_ORDER_COUNT) {
+         throw Errors.encoding(`maxCancelCount must be an integer between 1 and ${MAX_CANCEL_ORDER_COUNT}`);
+@@ -198,5 +178,4 @@ export function encodeCancelOrderTransaction(
+             return encodeForCallTransaction(
+                 param.instrument.address,
+-                traderAddress,
+                 encodeCancelFor(traderAddress, param.ticks),
+                 options
+@@ -216,16 +195,14 @@ export function encodeCancelOrderTransaction(
+     }
+
+-    if (!subAccountAddress || !routerAddress) {
++    if (options.route !== 'router') {
+         throw Errors.validation(
+-            'Agent and router addresses required for batching cancel orders in Gelato mode',
++            'Agent and router addresses required for batching delegated cancel orders',
+             ErrorCode.INVALID_PARAM,
+-            { subAccountAddress, routerAddress }
++            { traderAddress: options.traderAddress }
+         );
+     }
+     const traderAddress = options.traderAddress;
+     return encodeRouterBatchTransaction(
+-        routerAddress,
+-        subAccountAddress,
+-        traderAddress,
++        options,
+         tickGroups.map(() => param.instrument.address),
+         tickGroups.map((ticks) => encodeCancelFor(traderAddress, ticks))
+@@ -239,8 +216,9 @@ export function encodeAdjustMarginTransaction(
+     const sideSign = param.transferIn ? 1n : -1n;
+     const deadline = param.userSetting.getDeadline();
+-    const adjustParam: AdjustParam = {
++    const adjustParam: EncodeAdjustParam = {
+         expiry: param.expiry,
+         net: param.margin * sideSign,
+         deadline,
++        referralCode: param.referralCode,
+     };
+     const txArgs = encodeAdjustParam(adjustParam);
+@@ -253,5 +231,5 @@ export function encodeAdjustMarginTransaction(
+             args: [traderAddress, txArgs],
+         });
+-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
++        return encodeForCallTransaction(param.instrument.address, calldata, options);
+     }
+
+@@ -273,5 +251,5 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
+     const signedTotalSize = param.baseQuantity * sideSign;
+     const deadline = param.userSetting.getDeadline();
+-    const batchPlaceParam: BatchPlaceParam = {
++    const batchPlaceParam: EncodeBatchPlaceParam = {
+         expiry: param.expiry,
+         size: signedTotalSize,
+@@ -280,13 +258,7 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
+         ratios: param.ratios,
+         deadline,
++        referralCode: param.referralCode,
+     };
+-    const txArgs = encodeBatchPlaceParam({
+-        expiry: batchPlaceParam.expiry,
+-        size: batchPlaceParam.size,
+-        leverage: batchPlaceParam.leverage,
+-        ticks: batchPlaceParam.ticks,
+-        ratios: batchPlaceParam.ratios,
+-        deadline: batchPlaceParam.deadline,
+-    });
++    const txArgs = encodeBatchPlaceParam(batchPlaceParam);
+
+     if (isDelegated(options)) {
+@@ -297,5 +269,5 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
+             args: [traderAddress, txArgs],
+         });
+-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
++        return encodeForCallTransaction(param.instrument.address, calldata, options);
+     }
+
+@@ -314,5 +286,4 @@ export function encodeCrossLimitOrderTransaction(
      options?: TransactionRoute
  ): TransactionParam {
 -    const { subAccountAddress, routerAddress } = options || {};
      const sideSign = param.side === Side.LONG ? 1n : -1n;
      const signedTradeSize = param.tradeSize * sideSign;
-     const signedOrderSize = param.orderSize * sideSign;
-@@ -324,6 +295,8 @@ export function encodeCrossLimitOrderTransaction(
-         amount: param.tradeMargin,
+@@ -325,4 +296,6 @@ export function encodeCrossLimitOrderTransaction(
          limitTick: param.tradeLimitTick,
          deadline,
 +        limitStabilityFeeRatio: param.limitStabilityFeeRatio,
 +        referralCode: param.referralCode,
      });
      const placeArgs = encodePlaceParam({
-         expiry: param.expiry,
-@@ -331,9 +304,17 @@ export function encodeCrossLimitOrderTransaction(
-         size: signedOrderSize,
+@@ -332,4 +305,5 @@ export function encodeCrossLimitOrderTransaction(
          amount: param.orderMargin,
          deadline,
 +        referralCode: param.referralCode,
      });
 
-     if (isDelegated(options)) {
-+        if (options.route !== 'router') {
-+            throw Errors.validation(
-+                'Router route required for delegated cross limit orders; Instrument.multicall rejects handler calls',
-+                ErrorCode.INVALID_PARAM,
-+                { traderAddress: options.traderAddress }
-+            );
-+        }
-         const traderAddress = options.traderAddress;
-         const callDatas = [
-             encodeFunctionData({
-@@ -348,17 +329,7 @@ export function encodeCrossLimitOrderTransaction(
-             }),
+@@ -349,15 +323,8 @@ export function encodeCrossLimitOrderTransaction(
          ];
 
 -        if (subAccountAddress && routerAddress) {
@@ -417,23 +652,163 @@ index 671aa82..6ebb3b0 100644
 -        }
 -
 -        return encodeInstrumentMulticall(param.instrument.address, callDatas);
-+        return encodeRouterBatchTransaction(options, [param.instrument.address, param.instrument.address], callDatas);
++        const target = param.instrument.address;
++        return options.route === 'router'
++            ? encodeRouterBatchTransaction(options, [target, target], callDatas)
++            : encodeInstrumentMulticall(target, callDatas);
      }
 
-     return encodeInstrumentMulticall(param.instrument.address, [
+@@ -398,5 +365,5 @@ export function encodeAddLiquidityTransaction(
+ ): TransactionParam {
+     const deadline = param.userSetting.getDeadline();
+-    const addParam: AddParam = {
++    const addParam: EncodeAddParam = {
+         expiry: param.expiry,
+         tickDeltaLower: param.tickDeltaLower,
+@@ -405,4 +372,5 @@ export function encodeAddLiquidityTransaction(
+         limitTicks: param.limitTicks,
+         deadline,
++        referralCode: param.referralCode,
+     };
+     const txArgs = encodeAddParam(addParam);
+@@ -415,5 +383,5 @@ export function encodeAddLiquidityTransaction(
+             args: [traderAddress, txArgs],
+         });
+-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
++        return encodeForCallTransaction(param.instrument.address, calldata, options);
+     }
+
+@@ -448,5 +416,5 @@ export function encodeRemoveLiquidityTransaction(
+             args: [txArgs],
+         });
+-        return encodeForCallTransaction(param.instrument.address, param.traderAddress, calldata, options);
++        return encodeForCallTransaction(param.instrument.address, calldata, options);
+     }
+
 ```
 
-### 4. `referralCode` and Base `limitStabilityFeeRatio` bit-packing (`packages/perpv3-ts/src/utils/encode.ts`)
-
-Packs `uint16 limitStabilityFeeRatio` into `bits 88..103` of `TradeParam` `page0` and optional 8-byte `referralCode` into `bits 192..255` across `encodeTradeParam`, `encodePlaceParam`, `encodeAdjustParam`, `encodeAddParam`, and `encodeBatchPlaceParam`:
+### Referral and stability fee packing
 
 ```diff
 diff --git a/packages/perpv3-ts/src/utils/encode.ts b/packages/perpv3-ts/src/utils/encode.ts
-index f02f7f2..fdabc7d 100644
+index f02f7f2..ac5d885 100644
 --- a/packages/perpv3-ts/src/utils/encode.ts
 +++ b/packages/perpv3-ts/src/utils/encode.ts
-@@ -177,16 +203,43 @@ const pad32 = (value: bigint | string): Hex => {
-     return padHex(hex, { size: 32 });
+@@ -1,3 +1,3 @@
+-import { Hex, isAddress, padHex, toHex } from 'viem';
++import { Hex, isAddress, padHex, stringToBytes, toHex } from 'viem';
+ import { EMPTY_TICK, MAX_BATCH_ORDER_COUNT, RATIO_BASE, ZERO } from '../constants';
+ import { asUint128, asUint16, asUint24, asUint48 } from '../math';
+@@ -8,4 +8,5 @@ import {
+     type AdjustParam,
+     type BatchCancelParam,
++    type BatchPlaceParam,
+     type FillParam,
+     type PlaceParam,
+@@ -14,16 +15,44 @@ import {
+ } from '../types';
+
++export interface EncodeTradeParam extends TradeParam {
++    limitStabilityFeeRatio?: number;
++    referralCode?: string;
++}
++
++export interface EncodePlaceParam extends PlaceParam {
++    referralCode?: string;
++}
++
++export interface EncodeAdjustParam extends AdjustParam {
++    referralCode?: string;
++}
++
++export interface EncodeAddParam extends AddParam {
++    referralCode?: string;
++}
++
++export interface EncodeBatchPlaceParam extends BatchPlaceParam {
++    referralCode?: string;
++}
++
+ // ============================================================================
+ // Exported Functions
+ // ============================================================================
+
+-export function encodeTradeParam(tradeParam: TradeParam): readonly [Hex, Hex] {
++export function encodeTradeParam(tradeParam: EncodeTradeParam): readonly [Hex, Hex] {
+     assertIntegerRange(tradeParam.amount, 128, true, 'amount');
+     return encodeParamForTradeAndPlace(tradeParam);
+ }
+
+-export function encodePlaceParam(placeParam: PlaceParam): readonly [Hex, Hex] {
++export function encodePlaceParam(placeParam: EncodePlaceParam): readonly [Hex, Hex] {
+     assertIntegerRange(placeParam.amount, 128, false, 'amount');
+-    return encodeParamForTradeAndPlace({ ...placeParam, limitTick: placeParam.tick });
++    return encodeParamForTradeAndPlace({
++        expiry: placeParam.expiry,
++        size: placeParam.size,
++        amount: placeParam.amount,
++        limitTick: placeParam.tick,
++        deadline: placeParam.deadline,
++        referralCode: placeParam.referralCode,
++    });
+ }
+
+@@ -36,5 +65,5 @@ export function encodeWithdrawParam(token: string, quantity: bigint): Hex {
+ }
+
+-export function encodeAdjustParam(adjustParam: AdjustParam): readonly [Hex, Hex] {
++export function encodeAdjustParam(adjustParam: EncodeAdjustParam): readonly [Hex, Hex] {
+     return encodeTradeParam({
+         expiry: adjustParam.expiry,
+@@ -43,8 +72,9 @@ export function encodeAdjustParam(adjustParam: AdjustParam): readonly [Hex, Hex]
+         limitTick: 0,
+         deadline: adjustParam.deadline,
++        referralCode: adjustParam.referralCode,
+     }) as readonly [Hex, Hex];
+ }
+
+-export function encodeAddParam(addParam: AddParam): readonly [Hex, Hex] {
++export function encodeAddParam(addParam: EncodeAddParam): readonly [Hex, Hex] {
+     validateTiming(addParam);
+     assertIntegerRange(addParam.amount, 128, false, 'amount');
+@@ -53,6 +83,7 @@ export function encodeAddParam(addParam: AddParam): readonly [Hex, Hex] {
+     const uTick = asUint48(addParam.limitTicks);
+     assertIntegerRange(uTick, 48, false, 'limitTicks');
++    const referralBits = encodeReferralBits(addParam.referralCode);
+     const combinedTick = (BigInt(uTick) << 32n) + BigInt(addParam.expiry);
+-    const combinedDeadline = (BigInt(addParam.deadline) << 80n) + combinedTick;
++    const combinedDeadline = referralBits + (BigInt(addParam.deadline) << 80n) + combinedTick;
+     const combinedAmount =
+         (BigInt(addParam.tickDeltaLower) << 152n) + (BigInt(addParam.tickDeltaUpper) << 128n) + BigInt(addParam.amount);
+@@ -90,12 +121,6 @@ export function encodeBatchPlaceParam({
+     ratios,
+     deadline,
+-}: {
+-    expiry: number;
+-    size: bigint;
+-    leverage: bigint;
+-    ticks: number[];
+-    ratios: number[];
+-    deadline: number;
+-}): readonly [Hex, Hex, Hex] {
++    referralCode,
++}: EncodeBatchPlaceParam): readonly [Hex, Hex, Hex] {
+     if (ticks.length > MAX_BATCH_ORDER_COUNT) {
+         throw Errors.encoding(`cannot place more than ${MAX_BATCH_ORDER_COUNT} orders at once`, { ticks });
+@@ -113,4 +138,5 @@ export function encodeBatchPlaceParam({
+     ticks.forEach((tick) => assertIntegerRange(tick, 24, true, 'tick'));
+     ratios.forEach((ratio) => assertIntegerRange(ratio, 16, false, 'ratio'));
++    const referralBits = encodeReferralBits(referralCode);
+     const usize = BigInt(asUint128(size));
+     const combinedSize = (usize << 128n) + leverage;
+@@ -124,5 +150,5 @@ export function encodeBatchPlaceParam({
+         tmp0 += BigInt(uTick) << BigInt(64 + 40 * i + 16);
+     }
+-    const page0 = padHex(toHex(tmp0), { size: 32 });
++    const page0 = padHex(toHex(referralBits + tmp0), { size: 32 });
+
+     let tmp1 = ZERO;
+@@ -178,8 +204,34 @@ const pad32 = (value: bigint | string): Hex => {
  };
 
 -function encodeParamForTradeAndPlace(tradeParam: TradeParam): readonly [Hex, Hex] {
@@ -441,8 +816,8 @@ index f02f7f2..fdabc7d 100644
 +    if (referralCode === undefined || referralCode === '') {
 +        return 0n;
 +    }
-+    if (typeof referralCode !== 'string' || referralCode.length !== 8) {
-+        throw Errors.encoding('referralCode length must be 8', { referralCode });
++    if (typeof referralCode !== 'string' || referralCode.length < 2) {
++        throw Errors.encoding('referralCode must contain platform and wallet prefix bytes', { referralCode });
 +    }
 +    const platform = referralCode.charCodeAt(0);
 +    const wallet = referralCode.charCodeAt(1);
@@ -469,7 +844,7 @@ index f02f7f2..fdabc7d 100644
 +    const referralBits = encodeReferralBits(tradeParam.referralCode);
      const usize = BigInt(asUint128(tradeParam.size));
      const uAmount = BigInt(asUint128(tradeParam.amount));
-     const uTick = asUint24(tradeParam.limitTick);
+@@ -187,5 +239,6 @@ function encodeParamForTradeAndPlace(tradeParam: TradeParam): readonly [Hex, Hex
 
      const combinedTick = (BigInt(uTick) << 32n) + BigInt(tradeParam.expiry);
 -    const combinedDeadline = (BigInt(tradeParam.deadline) << 56n) + combinedTick;
@@ -477,32 +852,27 @@ index f02f7f2..fdabc7d 100644
 +        referralBits + (BigInt(limitStabilityFeeRatio) << 88n) + (BigInt(tradeParam.deadline) << 56n) + combinedTick;
      const combinedSize = (usize << 128n) + uAmount;
 
-     const page0 = pad32(combinedDeadline);
 ```
 
-## Validation (`a374a66484e8ce574f3808314cd35c7215e85255`)
+## Validation
 
-- `pnpm format:check` & `pnpm lint` (`oxlint --type-aware --deny-warnings .`): passed (`0` warnings, `0` errors across `300` files)
-- `tsc --noEmit`, `typecheck:tests`, `typecheck:public`, `typecheck:examples`, `typecheck:docs`: passed
-- `pnpm --filter @synfutures/perpv3-ts test`: `37/37` unit test suites (`437/437` tests) + `9/9` Anvil devnet suites (`28/28` tests) passed
-- `node packages/perpv3-ts/scripts/verify-consumer.mjs`: passed (`publint --strict`, `attw --profile node16`, 11 ESM/CJS entries, NodeNext types, browser bundle)
-- `run-anti-slop-gates.mjs --changed-only --archive`: `0` newly introduced errors (`S1`, `S4`, `S5`, `S7` passed)
+The original draft reported 437 unit tests and 28 Anvil tests passing. Round 1 adds backwards-compatibility coverage to the unit suite and the packed public consumer, plus two Anvil tests in `oneClickRouterCalldata.test.ts`.
 
-## Discussion log (`Asia/Shanghai`, `UTC+08:00`)
+The new Anvil suite embeds creation bytecode from `v3-contracts` `origin/main` (`5bd3b4f35677279057c6dd73ab91342eb06ecd93`). It deploys OneClickRouter, Gate, Instrument and their dependencies in the local devnet, grants delegation with a trader-signed EIP-712 message, and checks mined receipts and state. It checks the Trade and Place event arguments, the revert selector from the mined nested multicall, and the reserve, WETH and trader ETH balance deltas for a native deposit and withdrawal.
 
-### `2026-12-06 19:58` — Assignment & scope boundaries
+- `pnpm format:check`, `pnpm lint`, `pnpm build`, `typecheck:public`, `typecheck:tests`, and `git diff --check` passed. The four displayed diffs passed `git apply --check --whitespace=error` against `origin/main` and reproduce the six production files byte-for-byte.
+- The packed consumer passed on Node 24.21.0, including NodeNext types, CommonJS and ESM execution, router calldata, and the browser bundle.
+- All 37 unit suites (`444/444` tests, including 67 focused calldata tests) and all 10 Anvil devnet suites (`30/30` tests, including `oneClickRouterCalldata.test.ts` executing against pinned `v3-contracts` `5bd3b4f35` bytecode) passed with zero skips.
+- The rendered 3-node left-to-right Markdown diagram uses native SVG text at `11px` with explicit high-contrast fills.
 
-- **Requirement (`@coordinator` board `#1`)**: Implement atomic Draft PR **S2** (`fix/native-eth-and-oneclick-calldata` -> `main`) owning `src/frontend/calldata/*`, `src/utils/encode.ts`, and `.changeset/s2-*.md` (strictly disjoint from `S1` `src/info.ts`, `src/abis/**`, `src/parsers/instrument.ts` and `S3`/`S4` `src/types/*`, `src/actions/*`, `src/math.ts`):
-    1. Export `GATE_NATIVE_TOKEN_ADDRESS = '0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF'`, normalize `zeroAddress` / `0xEeee...` / `0x1d6B...` before packing `Gate.deposit` and `Gate.withdraw`, set `value = param.amount` strictly on direct native deposits (`0n` otherwise), and reject delegated `depositFor` when `isNativeToken` is true.
-    2. Support `OneClickRouter.execute(user, contractList, calldataList)` by default for delegated `account.ts` and `instrument.ts` (including `encodeCrossLimitOrderTransaction` `[tradeFor, placeFor]` so Monad never hits `Instrument.multicall`'s `NotAllowedViaHandler()`), keeping legacy `GelatoRelayRouter` opt-in (`routerType: 'gelato'`).
-    3. Add optional `referralCode` and optional Base `limitStabilityFeeRatio` (default `0`) in `encode.ts` and `calldata/instrument.ts`.
+## Discussion log
 
-### `2026-12-06 20:52–21:19` — First-hand verification, implementation, and Draft PR `#68`
+- **2026-12-06, 19:58 Asia/Shanghai.** The Wave 1 assignment put Gate native token normalization, router calldata, and referral and stability fee packing in S2.
+- **2026-12-06, 20:52–21:19 Asia/Shanghai.** The draft implemented those changes in `a374a66`. The original packed-consumer checks and changed-file preflight passed before [PR #68](https://github.com/SynFutures/ts-sdk/pull/68) opened.
+- **Tier 1 Round 1.** Review restored both legacy Gelato entry points, caught the parser's missing sentinel check and the UTF-16 length check, and prompted the pinned-contract tests.
 
-- **Verified implementation facts**:
-    - Confirmed `Gate.sol:248-328` compares `token == LibConst.NATIVE_TOKEN_ADDRESS` (`0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF`), `OneClickRouter.sol:58` `execute` is `nonpayable`, and `Instrument.sol:150` `multicall` reverts `NotAllowedViaHandler()` when `msg.sender == handler`.
-    - Confirmed `go-backend` (`trader_order_ctl.go:1833-1834`) and `oyster-sdk` (`util.ts:147-159`) pack 8-byte `referralCode` big-endian into `bits 192..255` and Base `LibCalldata.sol:195` packs `uint16 limitStabilityFeeRatio` into `bits 88..103`.
-    - Confirmed `packages/perpv3-ts/typecheck/consumer.ts` compares `encodeDepositParam(...)` against `contractCallEncoder.encodeDeposit({ tokenAddress: zeroAddress, amount: 1n }, ...)`; updated `consumer.ts` to assert `encodeDepositParam(GATE_NATIVE_TOKEN_ADDRESS, 1n)` and `value === 1n`.
-- **Implemented (`a374a66484e8ce574f3808314cd35c7215e85255`)**:
-    - Implemented `shared.ts`, `types.ts`, `account.ts`, `instrument.ts`, `encode.ts`, `consumer.ts`, `calldata.test.ts`, `nativeEthAndOneClickCalldata.test.ts` (`60` calldata/encoding tests across the two suites), and `.changeset/s2-native-eth-and-oneclick-calldata.md`.
-    - Passed full local unit + Anvil devnet test suites, `verify-consumer.mjs`, and anti-slop preflight, then opened Draft [PR #68](https://github.com/SynFutures/ts-sdk/pull/68).
+## Lessons learned from cross-AI reviews
+
+- Test omitted discriminants and legacy object literals in the packed consumer. Explicitly typed routes alone missed the 1.0.1 Gelato shape.
+- Verify each handler's forwarding rules against its deployed bytecode. Gelato's relay-era inner multicall and OneClick's individually forwarded calls serve different integrations.
+- Round-trip normalized addresses through the parser with metadata lookup enabled. Verify byte-packed fields with multibyte input and compare the actual packed bytes.

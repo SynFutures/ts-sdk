@@ -57,7 +57,7 @@ function encodeRouterBatchTransaction(
     return encodeRouterMulticall(route, instrumentAddresses, callDatas);
 }
 
-/** Sends a `*For` instrument call directly, or through the configured router (`OneClickRouter` by default). */
+/** Encodes a `*For` instrument call, with a router wrapper when requested. */
 function encodeForCallTransaction(
     instrumentAddress: Address,
     calldata: Hex,
@@ -308,13 +308,6 @@ export function encodeCrossLimitOrderTransaction(
     });
 
     if (isDelegated(options)) {
-        if (options.route !== 'router') {
-            throw Errors.validation(
-                'Router route required for delegated cross limit orders; Instrument.multicall rejects handler calls',
-                ErrorCode.INVALID_PARAM,
-                { traderAddress: options.traderAddress }
-            );
-        }
         const traderAddress = options.traderAddress;
         const callDatas = [
             encodeFunctionData({
@@ -329,7 +322,10 @@ export function encodeCrossLimitOrderTransaction(
             }),
         ];
 
-        return encodeRouterBatchTransaction(options, [param.instrument.address, param.instrument.address], callDatas);
+        const target = param.instrument.address;
+        return options.route === 'router'
+            ? encodeRouterBatchTransaction(options, [target, target], callDatas)
+            : encodeInstrumentMulticall(target, callDatas);
     }
 
     return encodeInstrumentMulticall(param.instrument.address, [

@@ -207,8 +207,8 @@ function encodeReferralBits(referralCode?: string): bigint {
     if (referralCode === undefined || referralCode === '') {
         return 0n;
     }
-    if (typeof referralCode !== 'string' || referralCode.length !== 8) {
-        throw Errors.encoding('referralCode length must be 8', { referralCode });
+    if (typeof referralCode !== 'string' || referralCode.length < 2) {
+        throw Errors.encoding('referralCode must contain platform and wallet prefix bytes', { referralCode });
     }
     const platform = referralCode.charCodeAt(0);
     const wallet = referralCode.charCodeAt(1);

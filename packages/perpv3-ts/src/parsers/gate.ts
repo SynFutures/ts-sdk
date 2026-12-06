@@ -18,8 +18,11 @@ function stringify(values: readonly unknown[]): string {
 }
 
 function isNative(token: string, deps?: ParserDeps): boolean {
-    if (!deps?.nativeTokenAddress) return false;
-    return token.toLowerCase() === deps.nativeTokenAddress.toLowerCase();
+    const address = token.toLowerCase();
+    // Gate packs LibConst.NATIVE_TOKEN_ADDRESS even when the network uses another native alias.
+    return (
+        address === '0x1d6b1d2ad091bec4aae6a131c92008701531fdaf' || address === deps?.nativeTokenAddress?.toLowerCase()
+    );
 }
 
 async function formatDepositArg(arg: Hex, deps?: ParserDeps): Promise<string> {
