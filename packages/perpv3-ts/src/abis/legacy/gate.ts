@@ -174,16 +174,6 @@ export const LEGACY_GATE_ABI = [
         ],
     },
     {
-        name: 'Initialized',
-        type: 'event',
-        inputs: [
-            {
-                type: 'uint8',
-                name: 'version',
-            },
-        ],
-    },
-    {
         name: 'NewInstrument',
         type: 'event',
         inputs: [
@@ -352,22 +342,6 @@ export const LEGACY_GATE_ABI = [
         ],
     },
     {
-        name: 'claimYield',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            {
-                type: 'address',
-                name: 'quote',
-            },
-            {
-                type: 'address',
-                name: 'to',
-            },
-        ],
-        outputs: [],
-    },
-    {
         name: 'config',
         type: 'function',
         stateMutability: 'view',
@@ -377,22 +351,6 @@ export const LEGACY_GATE_ABI = [
                 type: 'address',
             },
         ],
-    },
-    {
-        name: 'configureYieldMode',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            {
-                type: 'address',
-                name: 'quote',
-            },
-            {
-                type: 'uint8',
-                name: 'yieldMode',
-            },
-        ],
-        outputs: [],
     },
     {
         name: 'deposit',
@@ -724,13 +682,6 @@ export const LEGACY_GATE_ABI = [
                 name: 'threshold',
             },
         ],
-        outputs: [],
-    },
-    {
-        name: 'syncPointsOperator',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [],
         outputs: [],
     },
     {

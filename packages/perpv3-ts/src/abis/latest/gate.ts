@@ -3,6 +3,28 @@
 
 export const CURRENT_GATE_ABI = [
     {
+        type: 'constructor',
+        stateMutability: 'nonpayable',
+        inputs: [
+            {
+                type: 'address',
+                name: '_weth',
+            },
+            {
+                type: 'address',
+                name: '_config',
+            },
+            {
+                type: 'address',
+                name: '_handler',
+            },
+        ],
+    },
+    {
+        type: 'receive',
+        stateMutability: 'payable',
+    },
+    {
         name: 'BadInstrumentAddress',
         type: 'error',
         inputs: [
@@ -39,6 +61,11 @@ export const CURRENT_GATE_ABI = [
                 name: 'reserve',
             },
         ],
+    },
+    {
+        name: 'InvalidForwarderContext',
+        type: 'error',
+        inputs: [],
     },
     {
         name: 'InvalidMsgValue',
@@ -501,6 +528,22 @@ export const CURRENT_GATE_ABI = [
             {
                 type: 'address',
                 name: 'user',
+            },
+        ],
+        outputs: [
+            {
+                type: 'bool',
+            },
+        ],
+    },
+    {
+        name: 'isTrustedForwarder',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [
+            {
+                type: 'address',
+                name: 'forwarder',
             },
         ],
         outputs: [

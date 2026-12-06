@@ -23,7 +23,17 @@ export const LEGACY_INSTRUMENT_ABI = [
         inputs: [],
     },
     {
+        name: 'BadInitialMarginRatio',
+        type: 'error',
+        inputs: [],
+    },
+    {
         name: 'BadInstrumentCondition',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'BadMaintenanceMarginRatio',
         type: 'error',
         inputs: [],
     },
@@ -49,6 +59,16 @@ export const LEGACY_INSTRUMENT_ABI = [
     },
     {
         name: 'ExpiryNotAligned',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'FairDeviation',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'ForbidNegativeAdjust',
         type: 'error',
         inputs: [],
     },
@@ -102,6 +122,11 @@ export const LEGACY_INSTRUMENT_ABI = [
         ],
     },
     {
+        name: 'PlacePaused',
+        type: 'error',
+        inputs: [],
+    },
+    {
         name: 'SelfLiquidation',
         type: 'error',
         inputs: [],
@@ -115,16 +140,6 @@ export const LEGACY_INSTRUMENT_ABI = [
         name: 'ZeroAddress',
         type: 'error',
         inputs: [],
-    },
-    {
-        name: 'Initialized',
-        type: 'event',
-        inputs: [
-            {
-                type: 'uint8',
-                name: 'version',
-            },
-        ],
     },
     {
         name: 'add',
@@ -164,6 +179,37 @@ export const LEGACY_INSTRUMENT_ABI = [
                     {
                         type: 'uint160',
                         name: 'sqrtEntryPX96',
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        name: 'batchPlace',
+        type: 'function',
+        stateMutability: 'nonpayable',
+        inputs: [
+            {
+                type: 'bytes32[3]',
+                name: 'args',
+            },
+        ],
+        outputs: [
+            {
+                type: 'uint24[]',
+                name: 'nonces',
+            },
+            {
+                type: 'tuple[]',
+                name: 'orders',
+                components: [
+                    {
+                        type: 'uint128',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'int128',
+                        name: 'size',
                     },
                 ],
             },
@@ -225,18 +271,6 @@ export const LEGACY_INSTRUMENT_ABI = [
         outputs: [],
     },
     {
-        name: 'claimYield',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            {
-                type: 'address',
-                name: 'to',
-            },
-        ],
-        outputs: [],
-    },
-    {
         name: 'condition',
         type: 'function',
         stateMutability: 'view',
@@ -246,18 +280,6 @@ export const LEGACY_INSTRUMENT_ABI = [
                 type: 'uint8',
             },
         ],
-    },
-    {
-        name: 'configureYieldMode',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            {
-                type: 'uint8',
-                name: 'yieldMode',
-            },
-        ],
-        outputs: [],
     },
     {
         name: 'donateInsuranceFund',
@@ -324,6 +346,17 @@ export const LEGACY_INSTRUMENT_ABI = [
         stateMutability: 'nonpayable',
         inputs: [],
         outputs: [],
+    },
+    {
+        name: 'fundingHour',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [],
+        outputs: [
+            {
+                type: 'uint8',
+            },
+        ],
     },
     {
         name: 'getExpiries',
@@ -533,6 +566,17 @@ export const LEGACY_INSTRUMENT_ABI = [
         ],
     },
     {
+        name: 'placePaused',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [],
+        outputs: [
+            {
+                type: 'bool',
+            },
+        ],
+    },
+    {
         name: 'queryAccount',
         type: 'function',
         stateMutability: 'view',
@@ -677,13 +721,41 @@ export const LEGACY_INSTRUMENT_ABI = [
         outputs: [],
     },
     {
-        name: 'setLeverage',
+        name: 'setFundingHour',
         type: 'function',
         stateMutability: 'nonpayable',
         inputs: [
             {
                 type: 'uint8',
-                name: 'leverage',
+                name: 'newFundingHour',
+            },
+        ],
+        outputs: [],
+    },
+    {
+        name: 'setLeverage',
+        type: 'function',
+        stateMutability: 'nonpayable',
+        inputs: [
+            {
+                type: 'uint16',
+                name: 'initialMarginRatio',
+            },
+            {
+                type: 'uint16',
+                name: 'maintenanceMarginRatio',
+            },
+        ],
+        outputs: [],
+    },
+    {
+        name: 'setPlacePaused',
+        type: 'function',
+        stateMutability: 'nonpayable',
+        inputs: [
+            {
+                type: 'bool',
+                name: 'paused',
             },
         ],
         outputs: [],
@@ -760,13 +832,6 @@ export const LEGACY_INSTRUMENT_ABI = [
                 name: 'size',
             },
         ],
-        outputs: [],
-    },
-    {
-        name: 'syncPointsOperator',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [],
         outputs: [],
     },
     {
@@ -1133,6 +1198,16 @@ export const LEGACY_INSTRUMENT_ABI = [
         ],
     },
     {
+        name: 'PlacePaused',
+        type: 'event',
+        inputs: [
+            {
+                type: 'bool',
+                name: 'paused',
+            },
+        ],
+    },
+    {
         name: 'RecycleInsuranceFund',
         type: 'event',
         inputs: [
@@ -1386,6 +1461,16 @@ export const LEGACY_INSTRUMENT_ABI = [
             {
                 type: 'uint128',
                 name: 'protocolFee',
+            },
+        ],
+    },
+    {
+        name: 'UpdateFundingHour',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint8',
+                name: 'fundingHour',
             },
         ],
     },

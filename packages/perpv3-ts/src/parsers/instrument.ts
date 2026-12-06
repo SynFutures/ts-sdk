@@ -30,7 +30,7 @@ import {
 import type { ParserDeps } from './types';
 import { RATIO_BASE } from '../constants';
 import { CURRENT_INSTRUMENT_ABI } from '../abis';
-import { tickToWad, wdiv } from '../math';
+import { asInt128, tickToWad, wdiv } from '../math';
 
 function stringifyArgs(values: readonly unknown[]): string {
     return values.map((value) => String(value)).join(', ');
@@ -182,6 +182,15 @@ const instrumentErrorParsers: ErrorParserMap = {
     },
     NotTradeable() {
         return 'NotTradeable';
+    },
+    NotHandler() {
+        return 'NotHandler';
+    },
+    InvalidForwarderContext() {
+        return 'InvalidForwarderContext';
+    },
+    NotAllowedViaHandler() {
+        return 'NotAllowedViaHandler';
     },
     BadAmmTiming() {
         return 'BadAmmTiming';
@@ -638,9 +647,17 @@ export function createInstrumentEventParsers(deps?: ParserDeps): EventParserMap<
             const { timestamp, condition } = args;
             return `UpdateCondition(timestamp: ${formatTimestamp(timestamp)}, condition: ${formatCondition(condition)})`;
         },
+        PlacePaused({ args }) {
+            const { paused } = args;
+            return `PlacePaused(paused: ${formatBoolean(paused)})`;
+        },
         UpdateFundingHour({ args }) {
             const { fundingHour } = args;
             return `UpdateFundingHour(fundingHour: ${fundingHour})`;
+        },
+        UpdateDisableOrderRebate({ args }) {
+            const { disableOrderRebate } = args;
+            return `UpdateDisableOrderRebate(disableOrderRebate: ${formatBoolean(disableOrderRebate)})`;
         },
         DeleteContext({ args }) {
             const { expiry } = args;
@@ -703,8 +720,9 @@ export function createInstrumentEventParsers(deps?: ParserDeps): EventParserMap<
         },
         UpdateFundingIndex({ args }) {
             const { fundingIndex } = args;
-            const longFundingIndex = fundingIndex & ((1n << 128n) - 1n);
-            const shortFundingIndex = fundingIndex >> 128n;
+            const mask128 = (1n << 128n) - 1n;
+            const longFundingIndex = asInt128(fundingIndex & mask128);
+            const shortFundingIndex = asInt128((fundingIndex >> 128n) & mask128);
             return `UpdateFundingIndex(longFundingIndex: ${formatWad(longFundingIndex)}, shortFundingIndex: ${formatWad(shortFundingIndex)})`;
         },
         UpdateSocialLossInsuranceFund({ args }) {

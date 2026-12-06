@@ -77,12 +77,22 @@ export const CURRENT_INSTRUMENT_ABI = [
         ],
     },
     {
+        name: 'InvalidForwarderContext',
+        type: 'error',
+        inputs: [],
+    },
+    {
         name: 'LiquidatorIneligible',
         type: 'error',
         inputs: [],
     },
     {
         name: 'Locked',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'NotAllowedViaHandler',
         type: 'error',
         inputs: [],
     },
@@ -607,6 +617,22 @@ export const CURRENT_INSTRUMENT_ABI = [
                         name: 'postTick',
                     },
                 ],
+            },
+        ],
+    },
+    {
+        name: 'isTrustedForwarder',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [
+            {
+                type: 'address',
+                name: 'forwarder',
+            },
+        ],
+        outputs: [
+            {
+                type: 'bool',
             },
         ],
     },
@@ -1443,6 +1469,16 @@ export const CURRENT_INSTRUMENT_ABI = [
         ],
     },
     {
+        name: 'PlacePaused',
+        type: 'event',
+        inputs: [
+            {
+                type: 'bool',
+                name: 'paused',
+            },
+        ],
+    },
+    {
         name: 'RecycleInsuranceFund',
         type: 'event',
         inputs: [
@@ -1677,6 +1713,16 @@ export const CURRENT_INSTRUMENT_ABI = [
             {
                 type: 'uint8',
                 name: 'condition',
+            },
+        ],
+    },
+    {
+        name: 'UpdateDisableOrderRebate',
+        type: 'event',
+        inputs: [
+            {
+                type: 'bool',
+                name: 'disableOrderRebate',
             },
         ],
     },

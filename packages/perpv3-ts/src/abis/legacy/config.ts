@@ -68,9 +68,18 @@ export const LEGACY_CONFIG_ABI = [
         inputs: [],
     },
     {
-        name: 'DisableLpWhitelist',
+        name: 'EnableLpWhitelistForQuote',
         type: 'event',
-        inputs: [],
+        inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
+            {
+                type: 'bool',
+                name: 'restricted',
+            },
+        ],
     },
     {
         name: 'OwnershipTransferred',
@@ -89,26 +98,6 @@ export const LEGACY_CONFIG_ABI = [
         ],
     },
     {
-        name: 'SetBlastPointsAddress',
-        type: 'event',
-        inputs: [
-            {
-                type: 'address',
-                name: 'blastPointsAddress',
-            },
-        ],
-    },
-    {
-        name: 'SetBlastPointsOperator',
-        type: 'event',
-        inputs: [
-            {
-                type: 'address',
-                name: 'blastPointsOperator',
-            },
-        ],
-    },
-    {
         name: 'SetLiquidatorWhitelist',
         type: 'event',
         inputs: [
@@ -123,9 +112,13 @@ export const LEGACY_CONFIG_ABI = [
         ],
     },
     {
-        name: 'SetLpWhitelist',
+        name: 'SetLpWhitelistForQuote',
         type: 'event',
         inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
             {
                 type: 'address',
                 name: 'user',
@@ -195,28 +188,6 @@ export const LEGACY_CONFIG_ABI = [
         ],
     },
     {
-        name: 'blastPointsAddress',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [],
-        outputs: [
-            {
-                type: 'address',
-            },
-        ],
-    },
-    {
-        name: 'blastPointsOperator',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [],
-        outputs: [
-            {
-                type: 'address',
-            },
-        ],
-    },
-    {
         name: 'disableLiquidatorWhitelist',
         type: 'function',
         stateMutability: 'nonpayable',
@@ -224,10 +195,19 @@ export const LEGACY_CONFIG_ABI = [
         outputs: [],
     },
     {
-        name: 'disableLpWhitelist',
+        name: 'enableLpWhitelistForQuote',
         type: 'function',
         stateMutability: 'nonpayable',
-        inputs: [],
+        inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
+            {
+                type: 'bool',
+                name: 'enable',
+            },
+        ],
         outputs: [],
     },
     {
@@ -336,6 +316,10 @@ export const LEGACY_CONFIG_ABI = [
         inputs: [
             {
                 type: 'address',
+                name: 'quote',
+            },
+            {
+                type: 'address',
                 name: 'user',
             },
         ],
@@ -367,6 +351,10 @@ export const LEGACY_CONFIG_ABI = [
         type: 'function',
         stateMutability: 'view',
         inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
             {
                 type: 'address',
                 name: 'user',
@@ -417,17 +405,6 @@ export const LEGACY_CONFIG_ABI = [
         ],
     },
     {
-        name: 'openLp',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [],
-        outputs: [
-            {
-                type: 'bool',
-            },
-        ],
-    },
-    {
         name: 'owner',
         type: 'function',
         stateMutability: 'view',
@@ -439,28 +416,21 @@ export const LEGACY_CONFIG_ABI = [
         ],
     },
     {
-        name: 'setBlastPointsAddress',
+        name: 'restrictLp',
         type: 'function',
-        stateMutability: 'nonpayable',
+        stateMutability: 'view',
         inputs: [
             {
                 type: 'address',
-                name: '_blastPointsAddress',
+                name: 'quote',
             },
         ],
-        outputs: [],
-    },
-    {
-        name: 'setBlastPointsOperator',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
+        outputs: [
             {
-                type: 'address',
-                name: '_blastPointsOperator',
+                type: 'bool',
+                name: 'restricted',
             },
         ],
-        outputs: [],
     },
     {
         name: 'setLiquidatorWhitelist',
@@ -483,6 +453,10 @@ export const LEGACY_CONFIG_ABI = [
         type: 'function',
         stateMutability: 'nonpayable',
         inputs: [
+            {
+                type: 'address[]',
+                name: 'quotes',
+            },
             {
                 type: 'address[]',
                 name: 'users',

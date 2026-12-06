@@ -1709,6 +1709,73 @@ export const LEGACY_OBSERVER_ABI = [
         ],
     },
     {
+        name: 'inquireByTick',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [
+            {
+                type: 'address',
+                name: 'instrument',
+            },
+            {
+                type: 'uint32',
+                name: 'expiry',
+            },
+            {
+                type: 'int24',
+                name: 'tick',
+            },
+        ],
+        outputs: [
+            {
+                type: 'int256',
+                name: 'size',
+            },
+            {
+                type: 'tuple',
+                name: 'quotation',
+                components: [
+                    {
+                        type: 'uint256',
+                        name: 'benchmark',
+                    },
+                    {
+                        type: 'uint160',
+                        name: 'sqrtFairPX96',
+                    },
+                    {
+                        type: 'int24',
+                        name: 'tick',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'mark',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entryNotional',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'fee',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'minAmount',
+                    },
+                    {
+                        type: 'uint160',
+                        name: 'sqrtPostFairPX96',
+                    },
+                    {
+                        type: 'int24',
+                        name: 'postTick',
+                    },
+                ],
+            },
+        ],
+    },
+    {
         name: 'inspectMaxReserveDexV2Pair',
         type: 'function',
         stateMutability: 'view',
@@ -1828,6 +1895,30 @@ export const LEGACY_OBSERVER_ABI = [
             {
                 type: 'bool',
                 name: 'long',
+            },
+        ],
+        outputs: [
+            {
+                type: 'int256',
+            },
+        ],
+    },
+    {
+        name: 'sizeToTick',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [
+            {
+                type: 'address',
+                name: 'instrument',
+            },
+            {
+                type: 'uint32',
+                name: 'expiry',
+            },
+            {
+                type: 'int24',
+                name: 'destTick',
             },
         ],
         outputs: [

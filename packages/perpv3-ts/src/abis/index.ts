@@ -50,3 +50,4 @@ export * from './legacy/dexV2Market';
 export * from './latest/guardian';
 export * from './latest/erc20WithPermit';
 export * from './latest/gelatoRelayRouter';
+export * from './latest/oneClickRouter';
