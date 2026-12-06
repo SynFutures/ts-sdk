@@ -86,9 +86,9 @@ describe('frontend calldata encoding', () => {
         expect(decodeInstrument(tx.data)).toEqual({ functionName: 'trade', args: [tradeArgs] });
     });
 
-    it('routes tradeFor through OneClickRouter.execute without a subaccount', () => {
+    it('routes tradeFor through OneClickRouter.execute when route is "oneClick"', () => {
         const oneClickTx = contractCallEncoder.encodeMarketOrder(marketParam, {
-            route: 'router',
+            route: 'oneClick',
             traderAddress,
             routerAddress,
         });
@@ -108,7 +108,7 @@ describe('frontend calldata encoding', () => {
         });
         expect(
             contractCallEncoder.encodeMarketOrder(marketParam, {
-                route: 'router',
+                route: 'oneClick',
                 routerType: 'oneClick',
                 traderAddress,
                 routerAddress,
@@ -257,7 +257,7 @@ describe('frontend calldata encoding', () => {
 
         expect(() =>
             contractCallEncoder.encodeDeposit({ tokenAddress, amount: 75n }, gate, {
-                route: 'router',
+                route: 'oneClick',
                 routerAddress,
                 traderAddress,
             })
@@ -282,7 +282,6 @@ describe('frontend calldata encoding', () => {
         expect(() =>
             contractCallEncoder.encodeDeposit({ tokenAddress, amount }, gateAddress, {
                 route: 'router',
-                routerType: 'gelato',
                 traderAddress,
                 routerAddress,
             } as never)

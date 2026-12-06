@@ -6,10 +6,11 @@ import {
     contractCallEncoder,
     isGateNativeToken,
     normalizeGateTokenAddress,
+    type TransactionRoute,
 } from '../../frontend';
 import { GATE_NATIVE_TOKEN_ADDRESS, ONE_CLICK_ROUTER_EXECUTE_ABI } from '../../index';
 import { createGateParser } from '../../parsers';
-import { ParamsEncodeError, PERP_EXPIRY, Side, UserSetting } from '../../types';
+import { ParamsEncodeError, PERP_EXPIRY, Side, UserSetting, ValidationError } from '../../types';
 import {
     decodeAddParam,
     decodeBatchPlaceParam,
@@ -165,7 +166,7 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
             });
 
             const oneClickDeposit = contractCallEncoder.encodeDeposit({ tokenAddress: erc20, amount }, gate, {
-                route: 'router',
+                route: 'oneClick',
                 traderAddress,
                 routerAddress,
             });
@@ -192,7 +193,7 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
 
             expect(() =>
                 contractCallEncoder.encodeDeposit({ tokenAddress: alias, amount }, gate, {
-                    route: 'router',
+                    route: 'oneClick',
                     traderAddress,
                     routerAddress,
                 })
@@ -217,7 +218,7 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
             const expectedWithdrawArg = encodeWithdrawParam(GATE_NATIVE_TOKEN_ADDRESS, amount);
 
             const oneClickWithdraw = contractCallEncoder.encodeWithdraw({ tokenAddress: alias, amount }, gate, {
-                route: 'router',
+                route: 'oneClick',
                 traderAddress,
                 routerAddress,
             });
@@ -274,7 +275,7 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
 
 describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder multicall protection', () => {
     const oneClickRoute = {
-        route: 'router',
+        route: 'oneClick',
         traderAddress,
         routerAddress,
     } as const;
@@ -539,7 +540,21 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
         ]);
     });
 
-    it('validates routerType and subAccountAddress combinations strictly', () => {
+    it('preserves 1.0.1 route.route === "router" narrowing and validates route/routerType/subAccountAddress combinations strictly', () => {
+        const narrowLegacyRouter = (r: TransactionRoute): Address | undefined => {
+            if (r.route === 'router') {
+                const sub: Address = r.subAccountAddress;
+                return sub;
+            }
+            if (r.route === 'oneClick') {
+                const sub: undefined = r.subAccountAddress;
+                return sub;
+            }
+            return undefined;
+        };
+        expect(narrowLegacyRouter(gelatoRoute)).toBe(subAccountAddress);
+        expect(narrowLegacyRouter(oneClickRoute)).toBeUndefined();
+
         const marketParam = {
             instrument,
             expiry: PERP_EXPIRY,
@@ -552,8 +567,7 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
 
         expect(() =>
             contractCallEncoder.encodeMarketOrder(marketParam, {
-                route: 'router',
-                routerType: 'oneClick',
+                route: 'oneClick',
                 traderAddress,
                 routerAddress,
                 subAccountAddress,
@@ -563,15 +577,33 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
         expect(() =>
             contractCallEncoder.encodeMarketOrder(marketParam, {
                 route: 'router',
-                routerType: 'gelato',
                 traderAddress,
                 routerAddress,
             } as never)
-        ).toThrow(ParamsEncodeError);
+        ).toThrow(ValidationError);
 
         expect(() =>
             contractCallEncoder.encodeMarketOrder(marketParam, {
                 route: 'router',
+                routerType: 'oneClick',
+                traderAddress,
+                routerAddress,
+                subAccountAddress,
+            } as never)
+        ).toThrow('routerType "oneClick" requires route "oneClick"');
+
+        expect(() =>
+            contractCallEncoder.encodeMarketOrder(marketParam, {
+                route: 'oneClick',
+                routerType: 'gelato',
+                traderAddress,
+                routerAddress,
+            } as never)
+        ).toThrow('routerType "gelato" requires route "router"');
+
+        expect(() =>
+            contractCallEncoder.encodeMarketOrder(marketParam, {
+                route: 'oneClick',
                 routerType: 'unknown',
                 traderAddress,
                 routerAddress,

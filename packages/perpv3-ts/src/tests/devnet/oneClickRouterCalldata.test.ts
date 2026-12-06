@@ -275,7 +275,7 @@ async function deployFixture() {
         })
     ).toEqual([delegatee, 1n]);
 
-    const route = { route: 'router', traderAddress, routerAddress } satisfies OneClickRouterRoute;
+    const route = { route: 'oneClick', traderAddress, routerAddress } satisfies OneClickRouterRoute;
     return { delegate, gate, instrument, route, weth };
 }
 

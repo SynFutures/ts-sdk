@@ -18,7 +18,10 @@ import {
     GATE_NATIVE_TOKEN_ADDRESS,
     ONE_CLICK_ROUTER_EXECUTE_ABI,
     contractCallEncoder,
+    type GelatoRouterRoute,
+    type OneClickRouterRoute,
     type RouterRoute,
+    type TransactionRoute,
 } from '@synfutures/perpv3-ts/frontend';
 
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
@@ -42,26 +45,47 @@ if (typeof PerpClient !== 'function' || !createGateParser().parseTransaction) {
     throw new Error('Public client or typed parser missing');
 }
 
-const baseRouterRoute = {
-    route: 'router',
+const oneClickRoute = {
+    route: 'oneClick',
     traderAddress: '0x0000000000000000000000000000000000000001',
     routerAddress: '0x0000000000000000000000000000000000000002',
-} as const satisfies RouterRoute;
+} as const satisfies OneClickRouterRoute;
 const subAccountAddress: Address = '0x0000000000000000000000000000000000000003';
-const gelatoRoute = { ...baseRouterRoute, subAccountAddress } satisfies RouterRoute;
+const gelatoRoute = {
+    route: 'router',
+    traderAddress: oneClickRoute.traderAddress,
+    routerAddress: oneClickRoute.routerAddress,
+    subAccountAddress,
+} satisfies GelatoRouterRoute;
+
+function narrowTransactionRoute(r: TransactionRoute): Address | undefined {
+    if (r.route === 'router') {
+        const sub: Address = r.subAccountAddress;
+        return sub;
+    }
+    if (r.route === 'oneClick') {
+        const sub: undefined = r.subAccountAddress;
+        return sub;
+    }
+    return undefined;
+}
+if (narrowTransactionRoute(gelatoRoute) !== subAccountAddress || narrowTransactionRoute(oneClickRoute) !== undefined) {
+    throw new Error('TransactionRoute narrowing failed');
+}
+
 const encodeRouterWithdraw = (route: RouterRoute) =>
     contractCallEncoder.encodeWithdraw(
         { tokenAddress: zeroAddress, amount: 1n },
         { address: zeroAddress, version: 'current' },
         route
     );
-const oneClickWithdraw = encodeRouterWithdraw(baseRouterRoute);
+const oneClickWithdraw = encodeRouterWithdraw(oneClickRoute);
 const gelatoWithdraw = encodeRouterWithdraw(gelatoRoute);
 if (
     decodeFunctionData({ abi: ONE_CLICK_ROUTER_EXECUTE_ABI, data: oneClickWithdraw.data }).functionName !== 'execute' ||
     decodeFunctionData({ abi: CURRENT_GELATO_RELAY_ROUTER_ABI, data: gelatoWithdraw.data }).functionName !== 'batch'
 ) {
-    throw new Error('Implicit router routes must preserve OneClick and legacy Gelato calldata');
+    throw new Error('OneClick and legacy Gelato router routes must encode distinct router calldata');
 }
 
 export function rejectedWriteRequests() {
@@ -79,10 +103,15 @@ export function rejectedWriteRequests() {
         functionName: 'balanceOf',
         args: [zeroAddress],
     } satisfies TypedWriteRequest<typeof CURRENT_GATE_ABI, 'deposit'>);
+    const incompleteGelato = { route: 'router', traderAddress: zeroAddress, routerAddress: zeroAddress } as const;
     // @ts-expect-error OneClick explicitly forbids subaccounts.
+    void ({ ...oneClickRoute, subAccountAddress } satisfies RouterRoute);
+    // @ts-expect-error Legacy Gelato router route requires a subaccount.
+    void (incompleteGelato satisfies RouterRoute);
+    // @ts-expect-error Gelato route forbids routerType "oneClick".
     void ({ ...gelatoRoute, routerType: 'oneClick' } satisfies RouterRoute);
-    // @ts-expect-error Gelato explicitly requires a subaccount.
-    void ({ ...baseRouterRoute, routerType: 'gelato' } satisfies RouterRoute);
+    // @ts-expect-error OneClick route forbids routerType "gelato".
+    void ({ ...oneClickRoute, routerType: 'gelato' } satisfies RouterRoute);
 }
 
 // Consumers mix root and subpath imports. Bundling must preserve class and state identity.

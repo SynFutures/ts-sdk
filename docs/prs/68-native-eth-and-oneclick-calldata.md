@@ -1,14 +1,14 @@
 # PR #68 — Gate native ETH and OneClickRouter calldata
 
-[SynFutures/ts-sdk PR #68](https://github.com/SynFutures/ts-sdk/pull/68) targets `main` from `fix/native-eth-and-oneclick-calldata`. Tier 1 Round 1 is recorded as a working-tree update to `92f7cfa` against `origin/main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`).
+[SynFutures/ts-sdk PR #68](https://github.com/SynFutures/ts-sdk/pull/68) targets `main` from `fix/native-eth-and-oneclick-calldata`. Tier 1 Round 2 is recorded on top of `4b16334af3c723a6297145bc6558879b3cb11bd2` against `origin/main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`).
 
 ## Behavior
 
-- **Router selection.** The SDK infers Gelato from `subAccountAddress`, preserving the 1.0.1 route shape and its `batch` and `batchMulticall` calldata. With no subaccount, it uses `OneClickRouter.execute`. Explicit `'gelato'` requires a subaccount and explicit `'oneClick'` forbids one. The SDK rejects both invalid combinations in TypeScript and at runtime.
-- **Cross-limit orders.** OneClick forwards separate `tradeFor` and `placeFor` calls with ERC-2771 trader suffixes. `route: 'for'` returns the inner `Instrument.multicall` expected by external Gelato wrappers using the relay contracts from `@synfutures/v3-contracts@0.0.2`. Use `route: 'router'` for OneClick because its Instrument reverts with `NotAllowedViaHandler()` when the handler forwards an inner multicall.
+- **Router selection and 1.0.1 narrowing compatibility.** `route: 'router'` (`GelatoRouterRoute`, `subAccountAddress: Address`) remains dedicated to the 1.0.1 Gelato relay router (`batch` and `batchMulticall`) so existing TypeScript callers narrowing `if (route.route === 'router')` continue to get `route.subAccountAddress: Address`. `route: 'oneClick'` (`OneClickRouterRoute`, `subAccountAddress?: never`) encodes `OneClickRouter.execute`. Explicit `routerType` values (`'gelato'` vs `'oneClick'`) must match the route discriminant, and invalid combinations are rejected in TypeScript and at runtime.
+- **Cross-limit orders.** `route: 'oneClick'` forwards separate `tradeFor` and `placeFor` calls with ERC-2771 trader suffixes because `OneClickRouter`'s `Instrument` reverts with `NotAllowedViaHandler()` when the handler forwards an inner multicall. `route: 'router'` forwards `[tradeFor, placeFor]` via `GelatoRelayRouter.batchMulticall`, and `route: 'for'` returns the inner `Instrument.multicall` expected by external Gelato wrappers using the relay contracts from `@synfutures/v3-contracts@0.0.2`.
 - **Native ETH.** The encoder packs the Gate sentinel `0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF` for native token aliases. The parser recognizes the sentinel and a configured native token address without asking for token metadata. Direct deposits set `value` to the deposit amount. OneClick's nonpayable `execute` can forward native `withdrawFor` with zero value because Gate unwraps WETH and sends ETH to the trader.
 - **Packed parameters.** The optional Base `limitStabilityFeeRatio` goes in bits 88–103 of the first trade word. `referralCode` goes in bits 192–255 as two one-byte prefix fields followed by six UTF-8 bytes. `ABé1234` packs as `0x4142c3a931323334`, matching the eight bytes read by `go-backend`.
-- **Wave 1 scope.** PR #68 owns the calldata and encoding changes, the local Gate native-token predicate, and their tests and release note. PR #66 owns the Gate error parsers and Instrument ABIs. The devnet fixture uses local ABI fragments and the package still depends on `@synfutures/v3-contracts@^0.0.2`.
+- **Wave 1 scope.** PR #68 owns the calldata and encoding changes, the local Gate native-token predicate, and their tests and release note (note `limitStabilityFeeRatio?: number` on `MarketOrderEncodingParam` and `CrossLimitOrderEncodingParam` + forwarding in `calldata/instrument.ts` is intentionally aligned line-for-line with sibling PR #67 `S3`). PR #66 owns the Gate error parsers and Instrument ABIs. The devnet fixture uses local ABI fragments and the package still depends on `@synfutures/v3-contracts@^0.0.2`.
 
 ## Calldata normalization and routing
 
@@ -17,7 +17,7 @@
 flowchart LR
     classDef step fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
     SDK["SDK encoder\nPack parameters"]:::step
-    ROUTER["Gelato /\nOneClick"]:::step
+    ROUTER["route: router (Gelato)\nroute: oneClick (1CT)"]:::step
     TARGET["Gate /\nInstrument"]:::step
 
     SDK -->|"Direct or router"| ROUTER
@@ -34,7 +34,7 @@ The following production diffs are generated against `origin/main`.
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/shared.ts b/packages/perpv3-ts/src/frontend/calldata/shared.ts
-index 7a4cd83..b17e60a 100644
+index 7a4cd83..cab5bdc 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/shared.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/shared.ts
 @@ -1,5 +1,45 @@
@@ -85,49 +85,71 @@ index 7a4cd83..b17e60a 100644
 +}
 
  export const requireAddress = (value: Address | undefined, label: string): Address => {
-@@ -10,10 +50,27 @@ export const requireAddress = (value: Address | undefined, label: string): Addre
+@@ -10,13 +50,45 @@ export const requireAddress = (value: Address | undefined, label: string): Addre
  };
 
-+function getGelatoSubAccount({ routerType, subAccountAddress }: RouterRoute): Address | undefined {
-+    switch (routerType) {
-+        case undefined:
-+            return subAccountAddress;
-+        case 'gelato':
-+            if (!subAccountAddress) throw Errors.encoding('subAccountAddress is required for routerType "gelato"');
-+            return subAccountAddress;
-+        case 'oneClick':
-+            if (subAccountAddress !== undefined) {
-+                throw Errors.encoding('subAccountAddress is forbidden for routerType "oneClick"');
-+            }
-+            return undefined;
-+        default:
-+            throw Errors.encoding('Unknown router type');
+-export function isDelegated(route?: TransactionRoute): route is Extract<TransactionRoute, { route: 'for' | 'router' }> {
+-    if (!route) return false;
++function validateRouterRoute(route: RouterRoute): void {
++    requireAddress(route.routerAddress, 'routerAddress');
+     if (route.route === 'router') {
+-        requireAddress(route.routerAddress, 'routerAddress');
++        if (route.routerType !== undefined && route.routerType !== 'gelato') {
++            throw Errors.encoding(
++                route.routerType === 'oneClick'
++                    ? 'routerType "oneClick" requires route "oneClick"'
++                    : 'Unknown router type'
++            );
++        }
+         requireAddress(route.subAccountAddress, 'subAccountAddress');
+-    } else if (route.routerAddress || route.subAccountAddress) {
++        return;
 +    }
++    if (route.route === 'oneClick') {
++        if (route.routerType !== undefined && route.routerType !== 'oneClick') {
++            throw Errors.encoding(
++                route.routerType === 'gelato' ? 'routerType "gelato" requires route "router"' : 'Unknown router type'
++            );
++        }
++        if (route.subAccountAddress !== undefined) {
++            throw Errors.encoding('subAccountAddress is forbidden for route "oneClick"');
++        }
++        return;
++    }
++    throw Errors.encoding('Unknown transaction route');
 +}
 +
- export function isDelegated(route?: TransactionRoute): route is Extract<TransactionRoute, { route: 'for' | 'router' }> {
-     if (!route) return false;
-     if (route.route === 'router') {
-         requireAddress(route.routerAddress, 'routerAddress');
--        requireAddress(route.subAccountAddress, 'subAccountAddress');
--    } else if (route.routerAddress || route.subAccountAddress) {
-+        getGelatoSubAccount(route);
++export function isRouterRoute(route: TransactionRoute): route is RouterRoute {
++    return route.route === 'router' || route.route === 'oneClick';
++}
++
++export function isDelegated(
++    route?: TransactionRoute
++): route is Extract<TransactionRoute, { route: 'for' | 'router' | 'oneClick' }> {
++    if (!route) return false;
++    if (isRouterRoute(route)) {
++        validateRouterRoute(route);
 +    } else if (route.routerAddress || route.subAccountAddress || route.routerType) {
          throw Errors.encoding('Router addresses require the router route');
      }
-@@ -26,2 +83,56 @@ export function isDelegated(route?: TransactionRoute): route is Extract<Transact
+-    if (route.route === 'for' || route.route === 'router') {
++    if (route.route === 'for' || isRouterRoute(route)) {
+         requireAddress(route.traderAddress, 'traderAddress');
+         return true;
+@@ -26,2 +98,58 @@ export function isDelegated(route?: TransactionRoute): route is Extract<Transact
      return false;
  }
 +
 +export function encodeRouterSingleCall(route: RouterRoute, target: Address, calldata: Hex): TransactionParam {
-+    const subAccount = getGelatoSubAccount(route);
-+    if (subAccount !== undefined) {
++    validateRouterRoute(route);
++    requireAddress(route.traderAddress, 'traderAddress');
++    if (route.route === 'router') {
 +        return {
 +            to: route.routerAddress,
 +            data: encodeFunctionData({
 +                abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
 +                functionName: 'batch',
-+                args: [subAccount, route.traderAddress, target, calldata, false],
++                args: [route.subAccountAddress, route.traderAddress, target, calldata, false],
 +            }),
 +            value: 0n,
 +        };
@@ -149,14 +171,15 @@ index 7a4cd83..b17e60a 100644
 +    targets: readonly Address[],
 +    callDatas: readonly Hex[]
 +): TransactionParam {
-+    const subAccount = getGelatoSubAccount(route);
-+    if (subAccount !== undefined) {
++    validateRouterRoute(route);
++    requireAddress(route.traderAddress, 'traderAddress');
++    if (route.route === 'router') {
 +        return {
 +            to: route.routerAddress,
 +            data: encodeFunctionData({
 +                abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
 +                functionName: 'batchMulticall',
-+                args: [subAccount, route.traderAddress, targets, callDatas, false],
++                args: [route.subAccountAddress, route.traderAddress, targets, callDatas, false],
 +            }),
 +            value: 0n,
 +        };
@@ -173,7 +196,7 @@ index 7a4cd83..b17e60a 100644
 +    };
 +}
 diff --git a/packages/perpv3-ts/src/frontend/calldata/types.ts b/packages/perpv3-ts/src/frontend/calldata/types.ts
-index 07adc60..401a54e 100644
+index 07adc60..a859094 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/types.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/types.ts
 @@ -3,4 +3,11 @@ import type { Address, Hex } from 'viem';
@@ -194,7 +217,7 @@ index 07adc60..401a54e 100644
 +export type RouterType = 'oneClick' | 'gelato';
 +
 +export type OneClickRouterRoute = {
-+    route: 'router';
++    route: 'oneClick';
 +    routerType?: 'oneClick';
 +    traderAddress: Address;
 +    routerAddress: Address;
@@ -203,7 +226,7 @@ index 07adc60..401a54e 100644
 +
 +export type GelatoRouterRoute = {
 +    route: 'router';
-+    /** Routes with a subaccount default to Gelato for compatibility with 1.0.1. */
++    /** Legacy `route: 'router'` remains dedicated to Gelato for 1.0.1 narrowing compatibility. */
 +    routerType?: 'gelato';
 +    traderAddress: Address;
 +    routerAddress: Address;
@@ -268,7 +291,7 @@ index 07adc60..401a54e 100644
  export interface CrossLimitOrderEncoder {
 +    /**
 +     * Use `route: 'for'` to build an inner Instrument.multicall for an external Gelato wrapper.
-+     * Use `route: 'router'` for OneClickRouter, whose Instrument rejects handler multicalls
++     * Use `route: 'oneClick'` for OneClickRouter, whose Instrument rejects handler multicalls
 +     * with `NotAllowedViaHandler()`.
 +     */
      encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
@@ -285,10 +308,10 @@ index 07adc60..401a54e 100644
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/account.ts b/packages/perpv3-ts/src/frontend/calldata/account.ts
-index cb5a3d5..7fcd5a7 100644
+index cb5a3d5..08c8964 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/account.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/account.ts
-@@ -1,9 +1,18 @@
+@@ -1,9 +1,19 @@
 -import { encodeFunctionData, ethAddress, zeroAddress } from 'viem';
 +import { encodeFunctionData } from 'viem';
  import type { ContractDeployment } from '../../abis';
@@ -302,6 +325,7 @@ index cb5a3d5..7fcd5a7 100644
 +    encodeRouterSingleCall,
 +    isDelegated,
 +    isGateNativeToken,
++    isRouterRoute,
 +    normalizeGateTokenAddress,
 +} from './shared';
  import type { TransactionRoute, DepositEncodingParam, TransactionParam, WithdrawEncodingParam } from './types';
@@ -310,7 +334,7 @@ index cb5a3d5..7fcd5a7 100644
 +
  export function encodeDepositTransaction(
      param: DepositEncodingParam,
-@@ -12,14 +21,14 @@ export function encodeDepositTransaction(
+@@ -12,14 +22,14 @@ export function encodeDepositTransaction(
  ): TransactionParam {
      const gateAddr = gate.address;
 -    const subAccountAddress = options?.subAccountAddress;
@@ -332,7 +356,7 @@ index cb5a3d5..7fcd5a7 100644
 +        }
          const traderAddress = options.traderAddress;
          const depositForCalldata = encodeFunctionData({
-@@ -29,16 +38,6 @@ export function encodeDepositTransaction(
+@@ -29,16 +39,6 @@ export function encodeDepositTransaction(
          });
 
 -        if (subAccountAddress && routerAddress) {
@@ -347,25 +371,25 @@ index cb5a3d5..7fcd5a7 100644
 -                data: batchData,
 -                value,
 -            };
-+        if (options.route === 'router') {
++        if (isRouterRoute(options)) {
 +            return encodeRouterSingleCall(options, gateAddr, depositForCalldata);
          }
 
-@@ -46,5 +45,5 @@ export function encodeDepositTransaction(
+@@ -46,5 +46,5 @@ export function encodeDepositTransaction(
              to: gateAddr,
              data: depositForCalldata,
 -            value,
 +            value: 0n,
          };
      }
-@@ -59,5 +58,5 @@ export function encodeDepositTransaction(
+@@ -59,5 +59,5 @@ export function encodeDepositTransaction(
          to: gateAddr,
          data: calldata,
 -        value,
 +        value: isNativeToken ? param.amount : 0n,
      };
  }
-@@ -69,8 +68,6 @@ export function encodeWithdrawTransaction(
+@@ -69,8 +69,6 @@ export function encodeWithdrawTransaction(
  ): TransactionParam {
      const gateAddr = gate.address;
 -    const subAccountAddress = options?.subAccountAddress;
@@ -376,7 +400,7 @@ index cb5a3d5..7fcd5a7 100644
 +    const withdrawArg = encodeWithdrawParam(tokenAddress, param.amount);
 
      if (isDelegated(options)) {
-@@ -83,16 +80,6 @@ export function encodeWithdrawTransaction(
+@@ -83,16 +81,6 @@ export function encodeWithdrawTransaction(
          });
 
 -        if (subAccountAddress && routerAddress) {
@@ -391,7 +415,7 @@ index cb5a3d5..7fcd5a7 100644
 -                data: batchData,
 -                value: 0n,
 -            };
-+        if (options.route === 'router') {
++        if (isRouterRoute(options)) {
 +            return encodeRouterSingleCall(options, gateAddr, withdrawForCalldata);
          }
 
@@ -417,7 +441,7 @@ index 088a988..686e26d 100644
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/instrument.ts b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
-index 671aa82..0240ad9 100644
+index 671aa82..20b251c 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/instrument.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
 @@ -1,17 +1,5 @@
@@ -450,7 +474,7 @@ index 671aa82..0240ad9 100644
 +    type EncodeTradeParam,
  } from '../../utils/encode';
 -import { isDelegated } from './shared';
-+import { encodeRouterMulticall, isDelegated } from './shared';
++import { encodeRouterMulticall, isDelegated, isRouterRoute } from './shared';
  import type {
 +    RouterRoute,
      TransactionRoute,
@@ -483,7 +507,7 @@ index 671aa82..0240ad9 100644
 -    traderAddress: Address,
      calldata: Hex,
 -    { subAccountAddress, routerAddress }: TransactionRoute
-+    route: Extract<TransactionRoute, { route: 'for' | 'router' }>
++    route: Extract<TransactionRoute, { route: 'for' | 'router' | 'oneClick' }>
  ): TransactionParam {
 -    if (subAccountAddress && routerAddress) {
 -        return encodeRouterBatchTransaction(
@@ -493,7 +517,7 @@ index 671aa82..0240ad9 100644
 -            [instrumentAddress],
 -            [calldata]
 -        );
-+    if (route.route === 'router') {
++    if (isRouterRoute(route)) {
 +        return encodeRouterBatchTransaction(route, [instrumentAddress], [calldata]);
      }
 
@@ -554,7 +578,7 @@ index 671aa82..0240ad9 100644
      }
 
 -    if (!subAccountAddress || !routerAddress) {
-+    if (options.route !== 'router') {
++    if (!isRouterRoute(options)) {
          throw Errors.validation(
 -            'Agent and router addresses required for batching cancel orders in Gelato mode',
 +            'Agent and router addresses required for batching delegated cancel orders',
@@ -653,7 +677,7 @@ index 671aa82..0240ad9 100644
 -
 -        return encodeInstrumentMulticall(param.instrument.address, callDatas);
 +        const target = param.instrument.address;
-+        return options.route === 'router'
++        return isRouterRoute(options)
 +            ? encodeRouterBatchTransaction(options, [target, target], callDatas)
 +            : encodeInstrumentMulticall(target, callDatas);
      }
@@ -856,23 +880,22 @@ index f02f7f2..ac5d885 100644
 
 ## Validation
 
-The original draft reported 437 unit tests and 28 Anvil tests passing. Round 1 adds backwards-compatibility coverage to the unit suite and the packed public consumer, plus two Anvil tests in `oneClickRouterCalldata.test.ts`.
+The original draft reported 437 unit tests and 28 Anvil tests passing. Round 1 added backwards-compatibility coverage, Gate parser native sentinel coverage, and two Anvil tests in `oneClickRouterCalldata.test.ts` executing against pinned `v3-contracts` `origin/main` (`5bd3b4f35677279057c6dd73ab91342eb06ecd93`) bytecode. Round 2 separates `route: 'oneClick'` from legacy `route: 'router'` and adds explicit `if (r.route === 'router') { const sub: Address = r.subAccountAddress; }` narrowing verification in `typecheck/consumer.ts`.
 
-The new Anvil suite embeds creation bytecode from `v3-contracts` `origin/main` (`5bd3b4f35677279057c6dd73ab91342eb06ecd93`). It deploys OneClickRouter, Gate, Instrument and their dependencies in the local devnet, grants delegation with a trader-signed EIP-712 message, and checks mined receipts and state. It checks the Trade and Place event arguments, the revert selector from the mined nested multicall, and the reserve, WETH and trader ETH balance deltas for a native deposit and withdrawal.
-
-- `pnpm format:check`, `pnpm lint`, `pnpm build`, `typecheck:public`, `typecheck:tests`, and `git diff --check` passed. The four displayed diffs passed `git apply --check --whitespace=error` against `origin/main` and reproduce the six production files byte-for-byte.
-- The packed consumer passed on Node 24.21.0, including NodeNext types, CommonJS and ESM execution, router calldata, and the browser bundle.
+- `pnpm format:check`, `pnpm lint`, `pnpm build`, `typecheck:public`, `typecheck:tests`, and `git diff --check` passed. All four displayed diffs passed `git apply --check --reverse` against the working tree and reproduce the six production files byte-for-byte against `origin/main`.
+- The packed consumer passed on Node 24.21.0, including NodeNext types, `route.route === 'router'` narrowing, CommonJS and ESM execution, router calldata, and the browser bundle.
 - All 37 unit suites (`444/444` tests, including 67 focused calldata tests) and all 10 Anvil devnet suites (`30/30` tests, including `oneClickRouterCalldata.test.ts` executing against pinned `v3-contracts` `5bd3b4f35` bytecode) passed with zero skips.
 - The rendered 3-node left-to-right Markdown diagram uses native SVG text at `11px` with explicit high-contrast fills.
 
-## Discussion log
+## Discussion log (`Asia/Shanghai`, `UTC+08:00`)
 
-- **2026-12-06, 19:58 Asia/Shanghai.** The Wave 1 assignment put Gate native token normalization, router calldata, and referral and stability fee packing in S2.
-- **2026-12-06, 20:52–21:19 Asia/Shanghai.** The draft implemented those changes in `a374a66`. The original packed-consumer checks and changed-file preflight passed before [PR #68](https://github.com/SynFutures/ts-sdk/pull/68) opened.
-- **Tier 1 Round 1.** Review restored both legacy Gelato entry points, caught the parser's missing sentinel check and the UTF-16 length check, and prompted the pinned-contract tests.
+- **2026-12-06 19:58** — The Wave 1 assignment put Gate native token normalization, router calldata, and referral and stability fee packing in S2.
+- **2026-12-06 20:52–21:19** — Initial implementation (`a374a66484e8ce574f3808314cd35c7215e85255`) and tracker (`92f7cfa371a7346aec5c5a91856f844bd9e4ffcd`) opened Draft [PR #68](https://github.com/SynFutures/ts-sdk/pull/68).
+- **2026-12-06 22:25** — Tier 1 Round 1 (`4b16334af3c723a6297145bc6558879b3cb11bd2`) restored legacy Gelato `encodeCrossLimitOrder` `route: 'for'` inner multicall, added Gate parser sentinel handling, fixed multibyte UTF-8 channel length validation, and added pinned-bytecode Anvil `oneClickRouterCalldata.test.ts`.
+- **2026-12-06 23:03–23:16** — Tier 1 Round 2 review ([#6211356856](https://github.com/SynFutures/ts-sdk/pull/68#pullrequestreview-6211356856), comment `4817335878`) noted that widening `route: 'router'` to `OneClickRouterRoute | GelatoRouterRoute` widened `route.subAccountAddress` to `Address | undefined` after `if (route.route === 'router')`. Kept `route: 'router'` dedicated to Gelato (`subAccountAddress: Address`), gave OneClick its own `route: 'oneClick'` discriminant, and added narrowing verification to `typecheck/consumer.ts` and unit tests.
 
 ## Lessons learned from cross-AI reviews
 
-- Test omitted discriminants and legacy object literals in the packed consumer. Explicitly typed routes alone missed the 1.0.1 Gelato shape.
+- Test omitted discriminants, legacy object literals, **and discriminant narrowing (`if (r.route === 'router')`)** in `typecheck/consumer.ts`. Overloading an existing union tag (`route: 'router'`) with a new variant that omits a previously required field breaks TypeScript narrowing for existing callers even when legacy object literals remain assignable; give new protocol variants a distinct tag (`route: 'oneClick'`) in patch releases.
 - Verify each handler's forwarding rules against its deployed bytecode. Gelato's relay-era inner multicall and OneClick's individually forwarded calls serve different integrations.
 - Round-trip normalized addresses through the parser with metadata lookup enabled. Verify byte-packed fields with multibyte input and compare the actual packed bytes.

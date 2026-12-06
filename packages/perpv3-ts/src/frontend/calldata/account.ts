@@ -8,6 +8,7 @@ import {
     encodeRouterSingleCall,
     isDelegated,
     isGateNativeToken,
+    isRouterRoute,
     normalizeGateTokenAddress,
 } from './shared';
 import type { TransactionRoute, DepositEncodingParam, TransactionParam, WithdrawEncodingParam } from './types';
@@ -37,7 +38,7 @@ export function encodeDepositTransaction(
             args: [traderAddress, depositArg],
         });
 
-        if (options.route === 'router') {
+        if (isRouterRoute(options)) {
             return encodeRouterSingleCall(options, gateAddr, depositForCalldata);
         }
 
@@ -79,7 +80,7 @@ export function encodeWithdrawTransaction(
             args: [traderAddress, withdrawArg],
         });
 
-        if (options.route === 'router') {
+        if (isRouterRoute(options)) {
             return encodeRouterSingleCall(options, gateAddr, withdrawForCalldata);
         }
 

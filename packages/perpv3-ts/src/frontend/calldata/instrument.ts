@@ -16,7 +16,7 @@ import {
     type EncodePlaceParam,
     type EncodeTradeParam,
 } from '../../utils/encode';
-import { encodeRouterMulticall, isDelegated } from './shared';
+import { encodeRouterMulticall, isDelegated, isRouterRoute } from './shared';
 import type {
     RouterRoute,
     TransactionRoute,
@@ -61,9 +61,9 @@ function encodeRouterBatchTransaction(
 function encodeForCallTransaction(
     instrumentAddress: Address,
     calldata: Hex,
-    route: Extract<TransactionRoute, { route: 'for' | 'router' }>
+    route: Extract<TransactionRoute, { route: 'for' | 'router' | 'oneClick' }>
 ): TransactionParam {
-    if (route.route === 'router') {
+    if (isRouterRoute(route)) {
         return encodeRouterBatchTransaction(route, [instrumentAddress], [calldata]);
     }
 
@@ -194,7 +194,7 @@ export function encodeCancelOrderTransaction(
         return encodeInstrumentMulticall(param.instrument.address, tickGroups.map(encodeDirectCancel));
     }
 
-    if (options.route !== 'router') {
+    if (!isRouterRoute(options)) {
         throw Errors.validation(
             'Agent and router addresses required for batching delegated cancel orders',
             ErrorCode.INVALID_PARAM,
@@ -323,7 +323,7 @@ export function encodeCrossLimitOrderTransaction(
         ];
 
         const target = param.instrument.address;
-        return options.route === 'router'
+        return isRouterRoute(options)
             ? encodeRouterBatchTransaction(options, [target, target], callDatas)
             : encodeInstrumentMulticall(target, callDatas);
     }

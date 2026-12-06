@@ -24,7 +24,7 @@ export interface TransactionParam {
 export type RouterType = 'oneClick' | 'gelato';
 
 export type OneClickRouterRoute = {
-    route: 'router';
+    route: 'oneClick';
     routerType?: 'oneClick';
     traderAddress: Address;
     routerAddress: Address;
@@ -33,7 +33,7 @@ export type OneClickRouterRoute = {
 
 export type GelatoRouterRoute = {
     route: 'router';
-    /** Routes with a subaccount default to Gelato for compatibility with 1.0.1. */
+    /** Legacy `route: 'router'` remains dedicated to Gelato for 1.0.1 narrowing compatibility. */
     routerType?: 'gelato';
     traderAddress: Address;
     routerAddress: Address;
@@ -170,7 +170,7 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
 export interface CrossLimitOrderEncoder {
     /**
      * Use `route: 'for'` to build an inner Instrument.multicall for an external Gelato wrapper.
-     * Use `route: 'router'` for OneClickRouter, whose Instrument rejects handler multicalls
+     * Use `route: 'oneClick'` for OneClickRouter, whose Instrument rejects handler multicalls
      * with `NotAllowedViaHandler()`.
      */
     encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
