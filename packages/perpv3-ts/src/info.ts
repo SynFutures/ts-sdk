@@ -14,15 +14,19 @@ export interface PerpInfo {
     readonly config: Address;
     readonly observer: ContractDeployment;
     readonly gate: ContractDeployment;
-    readonly wethAddress: Address;
+    readonly wethAddress?: Address;
     readonly guardian?: Address;
+}
+
+export interface ResolvedPerpInfo extends PerpInfo {
+    readonly wethAddress: Address;
 }
 
 // ============================================================================
 // Network Configurations
 // ============================================================================
 
-const PerpInfoMap: Record<number, PerpInfo> = {
+const PerpInfoMap: Record<number, ResolvedPerpInfo> = {
     8453: {
         // Base Mainnet
         pearlSpacing: 5,
@@ -66,7 +70,7 @@ const PerpInfoMap: Record<number, PerpInfo> = {
  * Get complete perp info for a given chain ID.
  * @throws {SynfError} if chainId is not supported
  */
-export function getPerpInfo(chainId: number): PerpInfo {
+export function getPerpInfo(chainId: number): ResolvedPerpInfo {
     const perpInfo = PerpInfoMap[chainId];
     if (!perpInfo) {
         throw Errors.unsupportedChain(chainId);

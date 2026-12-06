@@ -1,66 +1,84 @@
-# PR #66 — Base `pearlSpacing: 5`, dual-branch ABI parity, and signed `UpdateFundingIndex`
+# PR #66 — Base spacing, ABI compatibility, and signed funding indices
 
-- Repository: `SynFutures/ts-sdk`
-- PR URL: [PR #66](https://github.com/SynFutures/ts-sdk/pull/66)
-- Branch: `fix/base-spacing-and-abis`
-- Base: `main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`)
-- Code commit SHA: `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b`
-- Examined on: `2026-12-06` (`Asia/Shanghai`)
+- Branch `fix/base-spacing-and-abis` in `SynFutures/ts-sdk`. [PR #66](https://github.com/SynFutures/ts-sdk/pull/66)
+- SDK baseline `origin/main` at `798c6c8a3c9836769a7a053cab97806ace0172c3` (1.0.1).
+- Original code commit `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b`. Tier 1 Round 1 reviewed `186138739de2ab8af005dae571d4c6ad71915542` and remediated all findings below.
 
-## Findings and scope
+## Scope
 
-Single-concern Wave 1 SDK PR (**S1**) aligning Base Mainnet (`8453`) spacing & wrapped native token metadata, `legacy`/`latest` contract ABIs, and `UpdateFundingIndex` event decoding in `@synfutures/perpv3-ts` without bumping `@synfutures/v3-contracts@^0.0.2`:
+S1 sets Base Mainnet (`8453`) spacing to `5/5/50` and keeps Monad Mainnet (`143`) and Monad Testnet (`10143`) at `1/1/50`. The original review verified all three wrapped native token addresses through `Gate.weth()` reads. `PerpInfo` accepts 1.0.1-shaped literals, and `getPerpInfo` returns `ResolvedPerpInfo` with a required `wethAddress`.
 
-1. **Base spacing & wrapped native token metadata (`src/info.ts`)**:
-    - **Verified implementation fact**: `PerpInfoMap[8453]` previously configured `pearlSpacing: 1` instead of Base's on-chain `pearlSpacing: 5` (`5/5/50`), and `PerpInfo` omitted `Gate.weth()` (`wethAddress`).
-    - **Implemented change**: Set Base (`8453`) `pearlSpacing: 5` (preserving Monad Mainnet `143` and Monad Testnet `10143` at `1/1/50`) and added `readonly wethAddress: Address` verified via live `Gate.weth()` RPC reads across `8453` (`0x4200000000000000000000000000000000000006`), `143` (`0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A`), and `10143` (`0xFb8bf4c1CC7a94c73D209a149eA2AbEa852BC541`).
-2. **Dual-branch `legacy` and `latest` ABI parity (`src/abis/**`)**:
-    - **Verified implementation fact**: `src/abis/legacy/*` still reflected Blast-era ABIs (including Blast yield/points methods `claimYield`, `configureYieldMode`, `syncPointsOperator`, `blastPoints*`, and global `openLp`/`disableLpWhitelist`, while missing Base's `batchPlace`, `setPlacePaused`/`placePaused`, `setFundingHour`/`fundingHour`, `setLeverage(uint16,uint16)`, `inquireByTick`, `sizeToTick`, and per-quote `restrictLp` LP whitelist entries). Meanwhile, `src/abis/latest/*` lacked `OneClickRouter` and ERC-2771 / `LibEvent` entries (`isTrustedForwarder`, `InvalidForwarderContext`, `NotAllowedViaHandler`, `PlacePaused` event, `UpdateDisableOrderRebate` event) introduced on `v3-contracts` `main` (`5bd3b4f35`) after `@synfutures/v3-contracts@0.0.2` (`585a1653`).
-    - **Design decision**: Sync `src/abis/legacy/*` directly against compiled `v3-contracts` `origin/base-main` (`d8cb92db6`, merging `Instrument` linked library events/errors from `LibEvent`, `Oyster`, `Liquidity`, `Broker`, `LibErc20`, and `InstrumentProxy`) and sync `src/abis/latest/*` + new `src/abis/latest/oneClickRouter.ts` (`CURRENT_ONE_CLICK_ROUTER_ABI` / `ONE_CLICK_ROUTER_ABI`) against compiled `v3-contracts` `origin/main` (`5bd3b4f35`), keeping `@synfutures/v3-contracts@^0.0.2` in `devDependencies` to preserve the cold-start cycle break and local Anvil `GelatoRelayRouter` devnet fixture.
-3. **Signed `int128` decoding in `UpdateFundingIndex` (`src/parsers/instrument.ts`)**:
-    - **Verified implementation fact**: `LibEvent.UpdateFundingIndex(uint256 fundingIndex)` packs `(uint256(uint128(shortFundingIndex)) << 128) | uint256(uint128(longFundingIndex))` where each half is a two's-complement signed `int128`. `createInstrumentEventParsers` previously extracted raw unsigned `uint128` slices, formatting negative funding indices near `2^128 / 10^18` (`~3.40e20`).
-    - **Implemented change**: Decode both 128-bit halves through `asInt128(...)` before `formatWad(...)`, and add parser entries for `PlacePaused`, `UpdateDisableOrderRebate`, `NotHandler`, `InvalidForwarderContext`, and `NotAllowedViaHandler`.
+The exact Base exports describe the compiled contracts at `v3-contracts` `origin/base-main` (`d8cb92db66fb20f9a2ed1c4f63b880031f2d3786`). The legacy exports include every 1.0.1 item and the Base additions. They support both `setLeverage` signatures and both global and per-quote LP whitelist signatures. `AbiVersion` continues to accept `'legacy' | 'current'`, and Base Gate continues to report `'legacy'`.
 
-## Architecture and data flow
+The current ABI updates come from `v3-contracts` `origin/main` (`5bd3b4f35`) and include OneClickRouter and the ERC-2771 and Instrument entries. The dev dependency stays at `@synfutures/v3-contracts@^0.0.2` for the Anvil GelatoRelayRouter fixture. The Instrument parser treats both `UpdateFundingIndex` halves as signed `int128` values, and the Gate parser formats `InvalidForwarderContext`.
+
+## ABI provenance and compatibility
+
+Foundry compiled the pinned Base sources with solc 0.8.19, optimizer runs 200, and the revision's remappings. The SDK ABI format omits `internalType`, empty parameter names, and false `indexed` and `anonymous` flags. The Instrument export includes events and errors from the compiled `LibEvent`, `Oyster`, `Liquidity`, `Broker`, `LibErc20`, and `InstrumentProxy` artifacts. This captures `PlacePaused(bool)` from `LibEvent` alongside `PlacePaused()` from Instrument. [Base Foundry configuration](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/foundry.toml), [Instrument source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Instrument.sol), [LibEvent source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/libraries/LibEvent.sol)
+
+At that revision, `Gate.sol` and `Instrument.sol` compile without OpenZeppelin `Initializable` in their inheritance chains. Their compiler artifacts omit `Initialized(uint8)`. The checked-in `sdk/oyster/types/abis/` definitions still describe that event for both contracts, and the 1.0.1 SDK exported it. The legacy ABI union preserves historical decoding, while the Base Gate and Instrument exports follow the pinned compiler artifacts. [Gate source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Gate.sol), [Historical Gate ABI](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/sdk/oyster/types/abis/Gate.ts#L202-L210), [Historical Instrument ABI](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/sdk/oyster/types/abis/Instrument.ts#L143-L151)
+
+| Contract   | 1.0.1 entries | Base entries | Legacy union |
+| ---------- | ------------: | -----------: | -----------: |
+| Config     |            42 |           36 |           49 |
+| Gate       |            50 |           46 |           50 |
+| Instrument |           124 |          132 |          137 |
+| Observer   |            27 |           29 |           29 |
+
+The Base CexMarket and DexV2Market exports alias the matching 44-entry and 51-entry SDK ABIs. The legacy union deduplicates by ABI item type and canonical input signature. Where a name is overloaded, the historical item comes first for callers that look up a name without arguments.
 
 ```mermaid
 %%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 18, "rankSpacing": 28}}}%%
 flowchart LR
-    classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef srcNode fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
     classDef newNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
-    classDef outNode fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
+    classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
 
-    CFG["PerpInfo (8453)\npearlSpacing: 5\n+ wethAddress"]:::chgNode
-    ABI["Dual ABIs\nlegacy: base-main\nlatest: +OneClick"]:::newNode
-    PRS["Instrument Parser\nasInt128() halves\n+ new events/errs"]:::chgNode
-    CON["SDK Consumers\ntyped viem calls\n& signed logs"]:::outNode
+    CFG["PerpInfo (8453)\npearlSpacing: 5\nResolvedPerpInfo"]:::chgNode
+    BASE["BASE_*_ABI\nBase d8cb92db6\n0 Blast entries"]:::newNode
+    LEG["LEGACY_*_ABI\n1.0.1 + Base union\n+ *_EVENTS_ABI"]:::chgNode
+    PRS["Parsers & Viem\nasInt128() halves\nPlacePaused topic"]:::srcNode
 
-    CFG -->|"chain metadata"| ABI
-    ABI -->|"typed ABI logs"| PRS
-    PRS -->|"formatted output"| CON
+    CFG -->|"chain config"| BASE
+    BASE -->|"merged into"| LEG
+    LEG -->|"typed logs"| PRS
 
     linkStyle default font-size:11px
 ```
 
+viem 2.58.7 can select the `PlacePaused()` error when `encodeEventTopics` receives a full Instrument ABI and the name `PlacePaused`. Consumers can pass `CURRENT_INSTRUMENT_EVENTS_ABI` (also exported as `INSTRUMENT_EVENTS_ABI`), `LEGACY_INSTRUMENT_EVENTS_ABI`, or `BASE_INSTRUMENT_EVENTS_ABI` to encode or filter the event. The full ABI supports decoding the resulting log and custom errors.
+
 ## Implemented changes
 
-`packages/perpv3-ts/src/info.ts` updates Base (`8453`) `pearlSpacing` from `1` to `5` and exports `wethAddress` across all supported chains:
+The diffs below apply to SDK `origin/main` at `798c6c8`.
+
+`packages/perpv3-ts/src/info.ts`
+
+Base spacing and the backward-compatible metadata types.
 
 ```diff
 diff --git a/packages/perpv3-ts/src/info.ts b/packages/perpv3-ts/src/info.ts
-index d7a0812..acfae22 100644
+index d7a0812..941b783 100644
 --- a/packages/perpv3-ts/src/info.ts
 +++ b/packages/perpv3-ts/src/info.ts
-@@ -14,6 +14,7 @@ export interface PerpInfo {
+@@ -14,22 +14,28 @@ export interface PerpInfo {
      readonly config: Address;
      readonly observer: ContractDeployment;
      readonly gate: ContractDeployment;
-+    readonly wethAddress: Address;
++    readonly wethAddress?: Address;
      readonly guardian?: Address;
  }
 
-@@ -24,12 +25,13 @@ export interface PerpInfo {
- const PerpInfoMap: Record<number, PerpInfo> = {
++export interface ResolvedPerpInfo extends PerpInfo {
++    readonly wethAddress: Address;
++}
++
+ // ============================================================================
+ // Network Configurations
+ // ============================================================================
+
+-const PerpInfoMap: Record<number, PerpInfo> = {
++const PerpInfoMap: Record<number, ResolvedPerpInfo> = {
      8453: {
          // Base Mainnet
 -        pearlSpacing: 1,
@@ -74,7 +92,7 @@ index d7a0812..acfae22 100644
          guardian: '0xBe0F37274AdADb32441acDB74791de159B0BD87E',
      },
      143: {
-@@ -40,6 +42,7 @@ const PerpInfoMap: Record<number, PerpInfo> = {
+@@ -40,6 +46,7 @@ const PerpInfoMap: Record<number, PerpInfo> = {
          config: '0x15bC3C13cbf5903E78b97208ba1021E5dc1B4470',
          observer: { address: '0x8301188F0a8E96a5e4f1A1CC84F41eBB9Fe8457d', version: 'current' },
          gate: { address: '0x2E32345Bf0592bFf19313831B99900C530D37d90', version: 'current' },
@@ -82,7 +100,7 @@ index d7a0812..acfae22 100644
          guardian: '0x5FE49fb8770A8009335B1d76496c3e07Ca04FC9F',
      },
      10143: {
-@@ -50,6 +53,7 @@ const PerpInfoMap: Record<number, PerpInfo> = {
+@@ -50,6 +57,7 @@ const PerpInfoMap: Record<number, PerpInfo> = {
          config: '0x0506087b6b9A514E924E8d262DF1D50f987635C0',
          observer: { address: '0x486F01dbd17F3EF4A3C889Abca7E22c2f4498e3f', version: 'current' },
          gate: { address: '0xD016AEd1584f3Ec2A09c722797989F64dA605c7e', version: 'current' },
@@ -90,23 +108,63 @@ index d7a0812..acfae22 100644
          guardian: '0x206f0a544C3e0861f7D1AfBA02d627BA8fE2759c',
      },
  };
+@@ -62,7 +70,7 @@ const PerpInfoMap: Record<number, PerpInfo> = {
+  * Get complete perp info for a given chain ID.
+  * @throws {SynfError} if chainId is not supported
+  */
+-export function getPerpInfo(chainId: number): PerpInfo {
++export function getPerpInfo(chainId: number): ResolvedPerpInfo {
+     const perpInfo = PerpInfoMap[chainId];
+     if (!perpInfo) {
+         throw Errors.unsupportedChain(chainId);
 ```
 
-`packages/perpv3-ts/src/abis/index.ts` re-exports `CURRENT_ONE_CLICK_ROUTER_ABI` (`ONE_CLICK_ROUTER_ABI`) alongside the synced `legacy/{config,gate,instrument,observer}.ts` (`v3-contracts` `origin/base-main` `d8cb92db6`) and `latest/{gate,instrument,oneClickRouter}.ts` (`v3-contracts` `origin/main` `5bd3b4f35`) ABIs:
+`packages/perpv3-ts/src/abis/index.ts`
+
+Public ABI exports, including the Base group and market aliases.
 
 ```diff
 diff --git a/packages/perpv3-ts/src/abis/index.ts b/packages/perpv3-ts/src/abis/index.ts
-index bb38650..0d34cfd 100644
+index bb38650..fbcfe7c 100644
 --- a/packages/perpv3-ts/src/abis/index.ts
 +++ b/packages/perpv3-ts/src/abis/index.ts
-@@ -50,3 +50,4 @@ export * from './legacy/dexV2Market';
+@@ -50,3 +50,10 @@ export * from './legacy/dexV2Market';
  export * from './latest/guardian';
  export * from './latest/erc20WithPermit';
  export * from './latest/gelatoRelayRouter';
 +export * from './latest/oneClickRouter';
++export * from './base/config';
++export * from './base/gate';
++export * from './base/instrument';
++export * from './base/observer';
++export { LEGACY_CEX_MARKET_ABI as BASE_CEX_MARKET_ABI } from './legacy/cexMarket';
++export { LEGACY_DEX_V2_MARKET_ABI as BASE_DEX_V2_MARKET_ABI } from './legacy/dexV2Market';
 ```
 
-`packages/perpv3-ts/src/parsers/instrument.ts` decodes both halves of `UpdateFundingIndex` via signed `asInt128(...)` and formats the newly added `PlacePaused`, `UpdateDisableOrderRebate`, and handler custom errors:
+`packages/perpv3-ts/src/parsers/gate.ts`
+
+Gate forwarder error formatting.
+
+```diff
+diff --git a/packages/perpv3-ts/src/parsers/gate.ts b/packages/perpv3-ts/src/parsers/gate.ts
+index 088a988..2c0cc8a 100644
+--- a/packages/perpv3-ts/src/parsers/gate.ts
++++ b/packages/perpv3-ts/src/parsers/gate.ts
+@@ -117,6 +117,9 @@ const gateErrorParsers: ErrorParserMap = {
+     NotHandler() {
+         return 'NotHandler';
+     },
++    InvalidForwarderContext() {
++        return 'InvalidForwarderContext';
++    },
+ };
+
+ export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRENT_GATE_ABI> {
+```
+
+`packages/perpv3-ts/src/parsers/instrument.ts`
+
+Signed funding index decoding and current Instrument event and error formatting.
 
 ```diff
 diff --git a/packages/perpv3-ts/src/parsers/instrument.ts b/packages/perpv3-ts/src/parsers/instrument.ts
@@ -171,44 +229,53 @@ index aebe503..149be25 100644
          UpdateSocialLossInsuranceFund({ args }) {
 ```
 
-`.changeset/s1-base-spacing-and-abis.md` records the patch bump for `@synfutures/perpv3-ts`:
+`.changeset/s1-base-spacing-and-abis.md`
+
+The patch release entry for `@synfutures/perpv3-ts`.
 
 ```diff
 diff --git a/.changeset/s1-base-spacing-and-abis.md b/.changeset/s1-base-spacing-and-abis.md
 new file mode 100644
-index 0000000..1e59e22
+index 0000000..0e2dfa8
 --- /dev/null
 +++ b/.changeset/s1-base-spacing-and-abis.md
-@@ -0,0 +1,5 @@
+@@ -0,0 +1,9 @@
 +---
 +'@synfutures/perpv3-ts': patch
 +---
 +
-+Set Base (`8453`) `pearlSpacing: 5` and export `wethAddress` on `PerpInfo`, sync `legacy` ABIs with `v3-contracts` `base-main` and `latest` ABIs with `OneClickRouter` and ERC-2771/event entries, and decode `UpdateFundingIndex` halves via signed `asInt128`.
++Set Base (`8453`) `pearlSpacing` to `5`. `getPerpInfo` returns `ResolvedPerpInfo` with a required `wethAddress`, and existing `PerpInfo` literals can omit it.
++
++Export the compiled Base contract ABIs as `BASE_*_ABI`. The `LEGACY_*_ABI` exports retain every 1.0.1 entry, including `Initialized(uint8)` and the existing leverage and LP whitelist signatures, alongside the Base additions. The Base Gate and Instrument compiler artifacts omit `Initialized(uint8)` because those contracts do not inherit OpenZeppelin `Initializable`.
++
++Export event-only Instrument ABIs for viem topic filtering, including `PlacePaused(bool)`. Add the current OneClickRouter and forwarder ABI entries, format the Gate `InvalidForwarderContext` error, and decode `UpdateFundingIndex` halves as signed `int128` values.
 ```
 
 ## Verification
 
-Validated on code commit `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b` (Node `v24.21.0`, `pnpm@12.6.0`):
+The original code commit `5e9c855` passed 418 unit tests and 28 Anvil devnet tests with zero skips. Its release checks also covered package linting and clean ESM, CJS, NodeNext, and browser consumers.
 
-- `pnpm run format:check`: passed (`All matched files use Prettier code style!`).
-- `pnpm run lint` (`oxlint --type-aware --deny-warnings .`): `Found 0 warnings and 0 errors.` across `301` files.
-- `pnpm --filter @synfutures/perpv3-ts run build:check`, `typecheck:public`, `typecheck:examples`, `typecheck:docs`: all passed with `0` errors.
-- `pnpm --filter @synfutures/perpv3-ts test`: `37/37` unit suites (`418/418` tests, including `12/12` in `baseSpacingAbisAndParser.test.ts`) and `9/9` Anvil devnet suites (`28/28` tests) passed; `0` skipped tests.
-- `pnpm --filter @synfutures/perpv3-ts build` & `node packages/perpv3-ts/scripts/verify-consumer.mjs`: passed `publint --strict`, `attw --profile node16`, and ESM/CJS/NodeNext/browser packed-consumer checks.
-- Compiler ABI parity check against `v3-contracts` `origin/base-main` (`d8cb92db6`) and `origin/main` (`5bd3b4f35`): `0` missing and `0` extra ABI entries across all `legacy/*` and `latest/*` contract modules.
-- Anti-slop preflight (`run-anti-slop-gates.mjs --changed-only` + `--archive`): `[S4] PASS`, `[S7] PASS`, `0` newly introduced findings.
+Tier 1 Round 1 checks ran with Node 24.21.0 and pnpm 12.6.0.
+
+- `format:check`, `lint`, `build`, `build:check`, `typecheck:public`, `typecheck:examples`, `typecheck:docs`, and `typecheck:tests` passed.
+- The compiler comparison found zero missing or extra Base entries across all six contracts. All 243 published Config, Gate, Instrument, and Observer entries matched the legacy exports, with zero duplicate signatures.
+- The full test run passed all 37 unit suites (`432/432` tests, including all 26 S1 tests) and all 9 Anvil devnet suites (`28/28` tests), with zero skips.
+- The packed consumer passed `publint --strict`, `attw --profile node16`, and clean ESM, CJS, NodeNext, and browser checks on Node 22.12.0 and 24.21.0. The fixture accepted `PlacePaused` for all three event fragments and rejected unknown event names at compile time.
+- All five extracted diffs passed `git apply --check --whitespace=error` against the `origin/main` tree. The rendered diagram had no clipped labels and used 16 px native SVG text at a 720 px reading width and at full size. At a 342 px reading width the labels measured 15.2 px.
 
 ## Discussion record
 
 Times are in `Asia/Shanghai` (`UTC+08:00`).
 
-| Time                   | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 2026-12-06 19:58       | **Requirement & scope assignment (`#1`).** Scoped **S1** as an atomic single-concern Draft PR targeting `main` in `SynFutures/ts-sdk`: set Base (`8453`) `pearlSpacing: 5` (`5/5/50`) and export `wethAddress` on `PerpInfo` (preserving Monad `143`/`10143` `1/1/50`), sync `src/abis/legacy/*` with `v3-contracts` `origin/base-main` and `src/abis/latest/*` with `OneClickRouter` + missing forwarder/event/error entries without bumping `@synfutures/v3-contracts@^0.0.2`, and decode `UpdateFundingIndex` halves via signed `asInt128()`. |
-| 2026-12-06 20:05–20:14 | **First-hand contract & RPC verification.** Verified live `Gate.weth()` via RPC across Base (`8453`), Monad Mainnet (`143`), and Monad Testnet (`10143`). Compiled `v3-contracts` `origin/base-main` (`d8cb92db6`) and compared against `origin/main` (`5bd3b4f35`), confirming `Instrument` ABIs merge external linked library events/errors (`LibEvent`, `Oyster`, `Liquidity`, `Broker`, `LibErc20`, `InstrumentProxy`) and identifying exact Blast-only vs Base/Monad diffs.                                                                 |
-| 2026-12-06 20:18–20:32 | **Implementation, preflight gates, and Draft PR #66.** Implemented surgical ABI sync, `PerpInfo` updates, signed `UpdateFundingIndex` + new event/error formatters, unit tests (`baseSpacingAbisAndParser.test.ts`), and changeset; verified `oxlint`, `tsc`, `37/37` unit + `9/9` Anvil devnet suites, `verify-consumer.mjs`, and S1–S7 preflight gates; committed `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b` and opened Draft [PR #66](https://github.com/SynFutures/ts-sdk/pull/66).                                                          |
+| Time                   | Record                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 2026-12-06 19:58       | **Requirement & scope assignment (`#1`).** Scoped **S1** as an atomic single-concern Draft PR targeting `main` in `SynFutures/ts-sdk`: set Base (`8453`) `pearlSpacing: 5` (`5/5/50`) and export `wethAddress` on `PerpInfo` (preserving Monad `143`/`10143` `1/1/50`), sync `src/abis/legacy/*` with `v3-contracts` `origin/base-main` and `src/abis/latest/*` with `OneClickRouter` + missing forwarder/event/error entries without bumping `@synfutures/v3-contracts@^0.0.2`, and decode `UpdateFundingIndex` halves via signed `asInt128()`.                                                                               |
+| 2026-12-06 20:05–20:14 | **First-hand contract & RPC verification.** Verified live `Gate.weth()` via RPC across Base (`8453`), Monad Mainnet (`143`), and Monad Testnet (`10143`). Compiled `v3-contracts` `origin/base-main` (`d8cb92db6`) and compared against `origin/main` (`5bd3b4f35`), confirming `Instrument` ABIs merge external linked library events/errors (`LibEvent`, `Oyster`, `Liquidity`, `Broker`, `LibErc20`, `InstrumentProxy`) and identifying exact Blast-only vs Base/Monad diffs.                                                                                                                                               |
+| 2026-12-06 20:18–20:32 | **Implementation, preflight gates, and Draft PR #66.** Implemented surgical ABI sync, `PerpInfo` updates, signed `UpdateFundingIndex` + new event/error formatters, unit tests (`baseSpacingAbisAndParser.test.ts`), and changeset; verified `oxlint`, `tsc`, `37/37` unit + `9/9` Anvil devnet suites, `verify-consumer.mjs`, and S1–S7 preflight gates; committed `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b` and opened Draft [PR #66](https://github.com/SynFutures/ts-sdk/pull/66).                                                                                                                                        |
+| 2026-12-06 20:45–21:12 | **Cross-AI Tier 1 Round 1 (`gpt-6.2-sol` `xhigh` + `dot-pr-review`).** Addressed `[P1]` / `P2` / `P3` patch-release compatibility (`PerpInfo.wethAddress?` + `ResolvedPerpInfo`, exact compiled `BASE_*_ABI` exports alongside zero-drop `LEGACY_*_ABI` union preserving `1.0.1` entries including `setLeverage(uint8)` and `Initialized(uint8)`) and `[P2]` event-only `*_INSTRUMENT_EVENTS_ABI` fragments for `viem@2.58.7` `PlacePaused` topic encoding plus `Gate` `InvalidForwarderContext` parser coverage ([#pullrequestreview-6210722957](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210722957)). |
 
 ## Lessons learned from cross-AI reviews
 
-_(Tracked during Tier 1 `gpt-6.2-sol` ↔ Antigravity and Tier 2 `gpt-6.2-astra` + fresh-context `Gemini 4 Carbon (High)` review rounds.)_
+- **`gpt-6.2-sol` [P1] and `dot-pr-review` P2.** Patch compatibility covers TypeScript object shapes and public ABI entries. The resolved metadata type gives chain lookups a required address while preserving old literals. The legacy ABI union retains all published entries, and tests pin both baselines and encode both leverage and LP authorization overloads. [Tier 1 finding](https://github.com/SynFutures/ts-sdk/pull/66#discussion_r4816837891), [Watcher review](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210650214)
+- **`gpt-6.2-sol` [P2].** When an event and an error share a name, test viem's topic encoder with the exported ABI shape. The event-only fragments retain literal event types. Tests exercise topic encoding, full ABI log decoding, and parser output, while the packed consumer checks that unknown event names fail type checking. [Tier 1 finding](https://github.com/SynFutures/ts-sdk/pull/66#discussion_r4816837893)
+- **`dot-pr-review` P3.** Compiler output and checked-in SDK artifacts at the same revision can describe different surfaces. Pin the compiler and the historical export independently. The Gate and Instrument compiler artifacts explain the Base omission of `Initialized(uint8)`, and the 1.0.1 export explains its presence in the legacy union. [Watcher review](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210650214), [Tracker follow-up](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210657035)

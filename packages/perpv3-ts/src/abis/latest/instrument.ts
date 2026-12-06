@@ -2218,3 +2218,11 @@ export const CURRENT_INSTRUMENT_ABI = [
         inputs: [],
     },
 ] as const;
+
+// Use these event definitions when a full ABI has an error with the same name.
+export const CURRENT_INSTRUMENT_EVENTS_ABI: readonly Extract<
+    (typeof CURRENT_INSTRUMENT_ABI)[number],
+    { readonly type: 'event' }
+>[] = CURRENT_INSTRUMENT_ABI.filter((item) => item.type === 'event');
+
+export const INSTRUMENT_EVENTS_ABI = CURRENT_INSTRUMENT_EVENTS_ABI;

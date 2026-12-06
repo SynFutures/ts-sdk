@@ -1,27 +1,48 @@
+import { createHash } from 'node:crypto';
+import type { Abi } from 'viem';
 import {
     decodeEventLog,
     decodeFunctionData,
     encodeAbiParameters,
+    encodeErrorResult,
     encodeEventTopics,
     encodeFunctionData,
     getAddress,
+    toEventSelector,
+    toFunctionSelector,
+    toFunctionSignature,
+    zeroAddress,
 } from 'viem';
+import { formatAbiItem } from 'viem/utils';
+import { decodeContractError } from '@synfutures/viem-kit/utils';
 import * as rootEntry from '../../index';
 import {
+    BASE_CEX_MARKET_ABI,
+    BASE_CONFIG_ABI,
+    BASE_DEX_V2_MARKET_ABI,
+    BASE_GATE_ABI,
+    BASE_INSTRUMENT_ABI,
+    BASE_INSTRUMENT_EVENTS_ABI,
+    BASE_OBSERVER_ABI,
     CURRENT_GATE_ABI,
     CURRENT_INSTRUMENT_ABI,
+    CURRENT_INSTRUMENT_EVENTS_ABI,
     CURRENT_ONE_CLICK_ROUTER_ABI,
     LEGACY_CONFIG_ABI,
     LEGACY_GATE_ABI,
     LEGACY_INSTRUMENT_ABI,
+    LEGACY_INSTRUMENT_EVENTS_ABI,
+    LEGACY_CEX_MARKET_ABI,
+    LEGACY_DEX_V2_MARKET_ABI,
     LEGACY_OBSERVER_ABI,
     ONE_CLICK_ROUTER_ABI,
     getABI,
 } from '../../abis';
 import { WAD } from '../../constants';
 import { getPerpInfo } from '../../info';
+import type { PerpInfo, ResolvedPerpInfo } from '../../info';
 import { asUint128 } from '../../math';
-import { createInstrumentParser } from '../../parsers';
+import { createGateParser, createInstrumentParser } from '../../parsers';
 import { encodeBatchPlaceParam, encodeTradeParam } from '../../utils/encode';
 
 function packFundingIndex(longFundingIndex: bigint, shortFundingIndex: bigint): bigint {
@@ -30,8 +51,108 @@ function packFundingIndex(longFundingIndex: bigint, shortFundingIndex: bigint): 
     return (high << 128n) | low;
 }
 
+function abiSignature(item: Abi[number]): string {
+    return 'name' in item ? `${item.type} ${toFunctionSignature(formatAbiItem(item))}` : item.type;
+}
+
+// Hash complete ABI entries using sorted object keys and an order-independent entry list.
+function abiFingerprint(abi: Abi): string {
+    const entries = abi.map((item) =>
+        JSON.stringify(item, (_key, value: unknown) => {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+            const record = value as Record<string, unknown>;
+            return Object.fromEntries(
+                Object.keys(record)
+                    .sort()
+                    .map((key) => [key, record[key]])
+            );
+        })
+    );
+    return createHash('sha256').update(entries.sort().join('\n')).digest('hex');
+}
+
+// Pin the published SDK (798c6c8) and normalized Base compiler artifacts (d8cb92db6).
+// Instrument includes events and errors from the compiled libraries and proxy.
+const abiBaselines = [
+    {
+        contract: 'Config',
+        base: BASE_CONFIG_ABI,
+        legacy: LEGACY_CONFIG_ABI,
+        baseFingerprint: '5bcb82d991ceeab7ef51602907bf67ca50c980a38adeb892e1ed63746339235e',
+        legacy101Fingerprint: 'f7d8720bb876f3e7c16a4ce64964742b2ce341f065944494c801b0ed485b28bf',
+        baseAdditions: [
+            'event EnableLpWhitelistForQuote(address,bool)',
+            'event SetLpWhitelistForQuote(address,address,bool)',
+            'function enableLpWhitelistForQuote(address,bool)',
+            'function isAuthorizedLp(address,address)',
+            'function lpWhitelist(address,address)',
+            'function restrictLp(address)',
+            'function setLpWhiteList(address[],address[],bool[])',
+        ],
+    },
+    {
+        contract: 'Gate',
+        base: BASE_GATE_ABI,
+        legacy: LEGACY_GATE_ABI,
+        baseFingerprint: '34e36429959820ec4abec5c056a0d11551e4615aba98ffaa8bac27d320abeb5b',
+        legacy101Fingerprint: '60184adb7b3eab8661691a2d8d8ca7f4c41310aa054e34d4c106145e1869c804',
+        baseAdditions: [],
+    },
+    {
+        contract: 'Instrument',
+        base: BASE_INSTRUMENT_ABI,
+        legacy: LEGACY_INSTRUMENT_ABI,
+        baseFingerprint: 'c0b85256f62f61be3114f67a9fb53778f9889cd9377f95e31d7551d9df21c734',
+        legacy101Fingerprint: '34644a6b58c820bd0bbf7fbe69effbec93447e16ea3d1e1433592b5b8ab4d710',
+        baseAdditions: [
+            'error BadInitialMarginRatio()',
+            'error BadMaintenanceMarginRatio()',
+            'error FairDeviation()',
+            'error ForbidNegativeAdjust()',
+            'error PlacePaused()',
+            'function batchPlace(bytes32[3])',
+            'function fundingHour()',
+            'function placePaused()',
+            'function setFundingHour(uint8)',
+            'function setLeverage(uint16,uint16)',
+            'function setPlacePaused(bool)',
+            'event PlacePaused(bool)',
+            'event UpdateFundingHour(uint8)',
+        ],
+    },
+    {
+        contract: 'Observer',
+        base: BASE_OBSERVER_ABI,
+        legacy: LEGACY_OBSERVER_ABI,
+        baseFingerprint: 'efe5e721c601f9fb2d6e522deb6ca2e36552bfba10ae072649d98d6eacd9cc9c',
+        legacy101Fingerprint: 'b9e2d225f142c62bcac8386e498c8c08e6a954b7c309cf56e54c1e35c7884605',
+        baseAdditions: ['function inquireByTick(address,uint32,int24)', 'function sizeToTick(address,uint32,int24)'],
+    },
+] satisfies {
+    contract: string;
+    base: Abi;
+    legacy: Abi;
+    baseFingerprint: string;
+    legacy101Fingerprint: string;
+    baseAdditions: string[];
+}[];
+
 describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingIndex', () => {
     describe('getPerpInfo spacing and wethAddress', () => {
+        test('accepts 1.0.1 metadata literals and resolves a required WETH address', () => {
+            const oldInfo = {
+                pearlSpacing: 1,
+                orderSpacing: 5,
+                rangeSpacing: 50,
+                config: zeroAddress,
+                observer: { address: zeroAddress, version: 'current' },
+                gate: { address: zeroAddress, version: 'legacy' },
+            } satisfies PerpInfo;
+            const resolved: ResolvedPerpInfo = getPerpInfo(8453);
+            expect(oldInfo).not.toHaveProperty('wethAddress');
+            expect(getAddress(resolved.wethAddress)).toBe(resolved.wethAddress);
+        });
+
         test('configures Base (8453) with 5/5/50 spacing and canonical WETH', () => {
             const base = getPerpInfo(8453);
             expect(base.pearlSpacing).toBe(5);
@@ -60,32 +181,46 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
         });
     });
 
-    describe('legacy ABIs match Base (origin/base-main) without Blast-only entries', () => {
-        test('LEGACY_INSTRUMENT_ABI supports batchPlace, setPlacePaused, setFundingHour, and removes Blast methods', () => {
-            const fnNames = LEGACY_INSTRUMENT_ABI.filter((x) => x.type === 'function').map((x) => x.name);
-            expect(fnNames).toEqual(
-                expect.arrayContaining([
-                    'batchPlace',
-                    'setPlacePaused',
-                    'placePaused',
-                    'setFundingHour',
-                    'fundingHour',
-                    'setLeverage',
-                ])
+    describe('Base ABI provenance and 1.0.1 compatibility', () => {
+        test.each(abiBaselines)(
+            '$contract matches the compiler ABI and retains every 1.0.1 entry',
+            ({ base, legacy, baseFingerprint, legacy101Fingerprint, baseAdditions }) => {
+                expect(abiFingerprint(base)).toBe(baseFingerprint);
+                expect(legacy).toEqual(expect.arrayContaining([...base]));
+                expect(new Set(legacy.map(abiSignature)).size).toBe(legacy.length);
+
+                const additions = new Set(baseAdditions);
+                const published = legacy.filter((item) => !additions.has(abiSignature(item)));
+                expect(abiFingerprint(published)).toBe(legacy101Fingerprint);
+            }
+        );
+
+        test('exports Base market aliases and omits Blast methods from the Base ABIs', () => {
+            expect(rootEntry.BASE_CEX_MARKET_ABI).toBe(BASE_CEX_MARKET_ABI);
+            expect(rootEntry.BASE_DEX_V2_MARKET_ABI).toBe(BASE_DEX_V2_MARKET_ABI);
+            expect(BASE_CEX_MARKET_ABI).toBe(LEGACY_CEX_MARKET_ABI);
+            expect(BASE_DEX_V2_MARKET_ABI).toBe(LEGACY_DEX_V2_MARKET_ABI);
+            expect(abiFingerprint(BASE_CEX_MARKET_ABI)).toBe(
+                '456a8f8dbf0d292719a82833f0a67c8791560d7e7666441aeb85c8e33d957394'
             );
-            expect(fnNames).not.toContain('claimYield');
-            expect(fnNames).not.toContain('configureYieldMode');
-            expect(fnNames).not.toContain('syncPointsOperator');
-            expect(fnNames).not.toContain('tradeFor');
-
-            const eventNames = LEGACY_INSTRUMENT_ABI.filter((x) => x.type === 'event').map((x) => x.name);
-            expect(eventNames).toEqual(expect.arrayContaining(['PlacePaused', 'UpdateFundingHour']));
-
-            const errorNames = LEGACY_INSTRUMENT_ABI.filter((x) => x.type === 'error').map((x) => x.name);
-            expect(errorNames).toEqual(
-                expect.arrayContaining(['PlacePaused', 'TradeStabilityFeeLimit', 'ForbidNegativeAdjust'])
+            expect(abiFingerprint(BASE_DEX_V2_MARKET_ABI)).toBe(
+                '198a15ea517dabba755c29b02869621eae95a2d3e7de2b28b5187a153fd233ce'
             );
+            const exports: Abi = [
+                ...BASE_CONFIG_ABI,
+                ...BASE_GATE_ABI,
+                ...BASE_INSTRUMENT_ABI,
+                ...BASE_OBSERVER_ABI,
+                ...BASE_CEX_MARKET_ABI,
+                ...BASE_DEX_V2_MARKET_ABI,
+            ];
+            const names = exports.flatMap((item) => ('name' in item ? [item.name] : []));
+            expect(
+                names.filter((name) => /blastPoints|claimYield|configureYieldMode|syncPointsOperator/i.test(name))
+            ).toEqual([]);
+        });
 
+        test('encodes batchPlace via the legacy selector and decodes it via the Base ABI', () => {
             const batchArgs = encodeBatchPlaceParam({
                 expiry: 0xffffffff,
                 ticks: [-100, -200],
@@ -99,37 +234,44 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
                 functionName: 'batchPlace',
                 args: [batchArgs],
             });
-            expect(decodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, data: calldata })).toEqual({
+            expect(decodeFunctionData({ abi: BASE_INSTRUMENT_ABI, data: calldata })).toEqual({
                 functionName: 'batchPlace',
                 args: [batchArgs],
             });
         });
 
-        test('LEGACY_CONFIG_ABI, LEGACY_GATE_ABI, and LEGACY_OBSERVER_ABI match Base deployment', () => {
-            const configFns = LEGACY_CONFIG_ABI.filter((x) => x.type === 'function').map((x) => x.name);
-            expect(configFns).toEqual(
-                expect.arrayContaining([
-                    'restrictLp',
-                    'enableLpWhitelistForQuote',
-                    'isAuthorizedLp',
-                    'lpWhitelist',
-                    'setLpWhiteList',
-                ])
-            );
-            expect(configFns).not.toContain('blastPointsAddress');
-            expect(configFns).not.toContain('blastPointsOperator');
-            expect(configFns).not.toContain('setBlastPointsAddress');
-            expect(configFns).not.toContain('setBlastPointsOperator');
-            expect(configFns).not.toContain('openLp');
-            expect(configFns).not.toContain('disableLpWhitelist');
+        test.each([
+            { signature: 'setLeverage(uint8)', args: [3] as const },
+            { signature: 'setLeverage(uint16,uint16)', args: [500, 250] as const },
+        ])('encodes and decodes $signature on the legacy Instrument ABI', ({ signature, args }) => {
+            const calldata = encodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, functionName: 'setLeverage', args });
+            expect(calldata.slice(0, 10)).toBe(toFunctionSelector(signature));
+            expect(decodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, data: calldata })).toEqual({
+                functionName: 'setLeverage',
+                args,
+            });
+        });
 
-            const gateFns = LEGACY_GATE_ABI.filter((x) => x.type === 'function').map((x) => x.name);
-            expect(gateFns).not.toContain('claimYield');
-            expect(gateFns).not.toContain('configureYieldMode');
-            expect(gateFns).not.toContain('syncPointsOperator');
+        test.each([
+            { signature: 'isAuthorizedLp(address)', args: [zeroAddress] as const },
+            { signature: 'isAuthorizedLp(address,address)', args: [zeroAddress, zeroAddress] as const },
+        ])('encodes and decodes $signature on the legacy Config ABI', ({ signature, args }) => {
+            const calldata = encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'isAuthorizedLp', args });
+            expect(calldata.slice(0, 10)).toBe(toFunctionSelector(signature));
+            expect(decodeFunctionData({ abi: LEGACY_CONFIG_ABI, data: calldata })).toEqual({
+                functionName: 'isAuthorizedLp',
+                args,
+            });
+        });
 
-            const observerFns = LEGACY_OBSERVER_ABI.filter((x) => x.type === 'function').map((x) => x.name);
-            expect(observerFns).toEqual(expect.arrayContaining(['inquireByTick', 'sizeToTick']));
+        test('decodes historical Initialized(uint8) logs from Gate and Instrument', () => {
+            const topics = [toEventSelector('Initialized(uint8)')] as const;
+            const data = encodeAbiParameters([{ type: 'uint8' }], [1]);
+            const expected = { eventName: 'Initialized', args: { version: 1 } };
+            expect(decodeEventLog({ abi: LEGACY_GATE_ABI, topics: [...topics], data })).toEqual(expected);
+            expect(decodeEventLog({ abi: LEGACY_INSTRUMENT_ABI, topics: [...topics], data })).toEqual(expected);
+            const base: Abi = [...BASE_GATE_ABI, ...BASE_INSTRUMENT_ABI];
+            expect(base.some((item) => item.type === 'event' && item.name === 'Initialized')).toBe(false);
         });
     });
 
@@ -189,6 +331,32 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
         });
     });
 
+    test('decodes and formats the Gate InvalidForwarderContext error', async () => {
+        const parser = createGateParser();
+        const revert = encodeErrorResult({ abi: parser.abi, errorName: 'InvalidForwarderContext' });
+        expect(await parser.parseError?.(decodeContractError(revert, parser.abi))).toBe('InvalidForwarderContext');
+    });
+
+    test.each([
+        { version: 'current', events: CURRENT_INSTRUMENT_EVENTS_ABI },
+        { version: 'legacy', events: LEGACY_INSTRUMENT_EVENTS_ABI },
+        { version: 'Base', events: BASE_INSTRUMENT_EVENTS_ABI },
+    ])('round-trips a PlacePaused log using the $version event fragment', async ({ events }) => {
+        const [topic] = encodeEventTopics({ abi: events, eventName: 'PlacePaused' });
+        expect(topic).toBe(toEventSelector('PlacePaused(bool)'));
+        const log = decodeEventLog({
+            abi: CURRENT_INSTRUMENT_ABI,
+            eventName: 'PlacePaused',
+            topics: [topic],
+            data: encodeAbiParameters([{ type: 'bool' }], [true]),
+        });
+        expect(log).toEqual({ eventName: 'PlacePaused', args: { paused: true } });
+        if (!log.args) throw new Error('PlacePaused log is missing its paused flag');
+        expect(await createInstrumentParser().parseEvent?.({ eventName: log.eventName, args: log.args })).toBe(
+            'PlacePaused(paused: true)'
+        );
+    });
+
     describe('Instrument parser decodes signed int128 halves in UpdateFundingIndex', () => {
         const parser = createInstrumentParser();
 
@@ -225,14 +393,7 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
             expect(await parser.parseEvent?.(decodedLog)).toBe(expected);
         });
 
-        test('formats PlacePaused, UpdateDisableOrderRebate, and handler custom errors', async () => {
-            expect(
-                await parser.parseEvent?.({
-                    eventName: 'PlacePaused',
-                    args: { paused: true },
-                })
-            ).toBe('PlacePaused(paused: true)');
-
+        test('formats UpdateDisableOrderRebate and handler custom errors', async () => {
             expect(
                 await parser.parseEvent?.({
                     eventName: 'UpdateDisableOrderRebate',
