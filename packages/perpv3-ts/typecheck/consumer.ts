@@ -31,6 +31,8 @@ import { contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
 
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
 if (!selectedGate.length) throw new Error('Missing current Gate ABI');
+const gateNames: string[] = CURRENT_GATE_ABI.map((entry) => entry.name.toLowerCase());
+if (!gateNames.includes('istrustedforwarder')) throw new Error('Missing isTrustedForwarder in current Gate ABI');
 
 export const oldPerpInfo = {
     pearlSpacing: 1,

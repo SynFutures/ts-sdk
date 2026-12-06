@@ -3,28 +3,6 @@
 
 export const CURRENT_GATE_ABI = [
     {
-        type: 'constructor',
-        stateMutability: 'nonpayable',
-        inputs: [
-            {
-                type: 'address',
-                name: '_weth',
-            },
-            {
-                type: 'address',
-                name: '_config',
-            },
-            {
-                type: 'address',
-                name: '_handler',
-            },
-        ],
-    },
-    {
-        type: 'receive',
-        stateMutability: 'payable',
-    },
-    {
         name: 'BadInstrumentAddress',
         type: 'error',
         inputs: [

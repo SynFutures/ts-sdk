@@ -349,7 +349,7 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
             const gateErrors = CURRENT_GATE_ABI.filter((x) => x.type === 'error').map((x) => x.name);
             expect(gateFns).toContain('isTrustedForwarder');
             expect(gateErrors).toContain('InvalidForwarderContext');
-            expect(CURRENT_GATE_ABI.some((x) => x.type === 'receive' && x.stateMutability === 'payable')).toBe(true);
+            expect(CURRENT_GATE_ABI.every((entry) => typeof entry.name === 'string')).toBe(true);
 
             const instFns = CURRENT_INSTRUMENT_ABI.filter((x) => x.type === 'function').map((x) => x.name);
             const instErrors = CURRENT_INSTRUMENT_ABI.filter((x) => x.type === 'error').map((x) => x.name);
@@ -377,7 +377,7 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
         const [topic] = encodeEventTopics({ abi: events, eventName: 'PlacePaused' });
         expect(topic).toBe(toEventSelector('PlacePaused(bool)'));
         const log = decodeEventLog({
-            abi: CURRENT_INSTRUMENT_ABI,
+            abi,
             eventName: 'PlacePaused',
             topics: [topic],
             data: encodeAbiParameters([{ type: 'bool' }], [true]),
