@@ -15,6 +15,8 @@ import {
     TransactionRevertedError as UtilsTransactionRevertedError,
 } from '@synfutures/viem-kit/utils';
 import {
+    BASE_CONFIG_ABI,
+    BASE_INSTRUMENT_ABI,
     BASE_INSTRUMENT_EVENTS_ABI,
     CURRENT_GATE_ABI,
     CURRENT_INSTRUMENT_EVENTS_ABI,
@@ -44,9 +46,15 @@ export const perpInfo: PerpInfo = resolved;
 if (weth !== '0x4200000000000000000000000000000000000006') throw new Error('Unexpected resolved WETH');
 
 encodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, functionName: 'setLeverage', args: [3] });
-encodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, functionName: 'setLeverage', args: [500, 250] });
 encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'isAuthorizedLp', args: [zeroAddress] });
-encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'isAuthorizedLp', args: [zeroAddress, zeroAddress] });
+encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'setLpWhiteList', args: [[zeroAddress], [true]] });
+encodeFunctionData({ abi: BASE_INSTRUMENT_ABI, functionName: 'setLeverage', args: [500, 250] });
+encodeFunctionData({ abi: BASE_CONFIG_ABI, functionName: 'isAuthorizedLp', args: [zeroAddress, zeroAddress] });
+encodeFunctionData({
+    abi: BASE_CONFIG_ABI,
+    functionName: 'setLpWhiteList',
+    args: [[zeroAddress], [zeroAddress], [true]],
+});
 
 const topics = [
     encodeEventTopics({ abi: CURRENT_INSTRUMENT_EVENTS_ABI, eventName: 'PlacePaused' }),

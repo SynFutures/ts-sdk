@@ -2,13 +2,13 @@
 
 - Branch `fix/base-spacing-and-abis` in `SynFutures/ts-sdk`. [PR #66](https://github.com/SynFutures/ts-sdk/pull/66)
 - SDK baseline `origin/main` at `798c6c8a3c9836769a7a053cab97806ace0172c3` (1.0.1).
-- Original code commit `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b`. Tier 1 Round 1 reviewed `186138739de2ab8af005dae571d4c6ad71915542` and remediated all findings below.
+- Original code commit `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b`. Tier 1 Round 1 reviewed `186138739de2ab8af005dae571d4c6ad71915542`. Tier 1 Round 2 fixes apply to `19f7a6aac68adbae620a110141d6b46cc8f23222`.
 
 ## Scope
 
 S1 sets Base Mainnet (`8453`) spacing to `5/5/50` and keeps Monad Mainnet (`143`) and Monad Testnet (`10143`) at `1/1/50`. The original review verified all three wrapped native token addresses through `Gate.weth()` reads. `PerpInfo` accepts 1.0.1-shaped literals, and `getPerpInfo` returns `ResolvedPerpInfo` with a required `wethAddress`.
 
-The exact Base exports describe the compiled contracts at `v3-contracts` `origin/base-main` (`d8cb92db66fb20f9a2ed1c4f63b880031f2d3786`). The legacy exports include every 1.0.1 item and the Base additions. They support both `setLeverage` signatures and both global and per-quote LP whitelist signatures. `AbiVersion` continues to accept `'legacy' | 'current'`, and Base Gate continues to report `'legacy'`.
+The exact Base exports describe the compiled contracts at `v3-contracts` `origin/base-main` (`d8cb92db66fb20f9a2ed1c4f63b880031f2d3786`). The legacy exports preserve every 1.0.1 item and add Base entries with distinct names. The published `setLeverage`, `isAuthorizedLp`, and `setLpWhiteList` calls remain unambiguous by bare name in ethers v5. `AbiVersion` continues to accept `'legacy' | 'current'`, and Base Gate continues to report `'legacy'`.
 
 The current ABI updates come from `v3-contracts` `origin/main` (`5bd3b4f35`) and include OneClickRouter and the ERC-2771 and Instrument entries. The dev dependency stays at `@synfutures/v3-contracts@^0.0.2` for the Anvil GelatoRelayRouter fixture. The Instrument parser treats both `UpdateFundingIndex` halves as signed `int128` values, and the Gate parser formats `InvalidForwarderContext`.
 
@@ -16,37 +16,40 @@ The current ABI updates come from `v3-contracts` `origin/main` (`5bd3b4f35`) and
 
 Foundry compiled the pinned Base sources with solc 0.8.19, optimizer runs 200, and the revision's remappings. The SDK ABI format omits `internalType`, empty parameter names, and false `indexed` and `anonymous` flags. The Instrument export includes events and errors from the compiled `LibEvent`, `Oyster`, `Liquidity`, `Broker`, `LibErc20`, and `InstrumentProxy` artifacts. This captures `PlacePaused(bool)` from `LibEvent` alongside `PlacePaused()` from Instrument. [Base Foundry configuration](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/foundry.toml), [Instrument source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Instrument.sol), [LibEvent source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/libraries/LibEvent.sol)
 
-At that revision, `Gate.sol` and `Instrument.sol` compile without OpenZeppelin `Initializable` in their inheritance chains. Their compiler artifacts omit `Initialized(uint8)`. The checked-in `sdk/oyster/types/abis/` definitions still describe that event for both contracts, and the 1.0.1 SDK exported it. The legacy ABI union preserves historical decoding, while the Base Gate and Instrument exports follow the pinned compiler artifacts. [Gate source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Gate.sol), [Historical Gate ABI](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/sdk/oyster/types/abis/Gate.ts#L202-L210), [Historical Instrument ABI](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/sdk/oyster/types/abis/Instrument.ts#L143-L151)
+At that revision, `Gate.sol` and `Instrument.sol` compile without OpenZeppelin `Initializable` in their inheritance chains. Their compiler artifacts omit `Initialized(uint8)`. The checked-in `sdk/oyster/types/abis/` definitions still describe that event for both contracts, and the 1.0.1 SDK exported it. The legacy ABIs preserve historical decoding of that event. [Gate source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Gate.sol), [Historical Gate ABI](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/sdk/oyster/types/abis/Gate.ts#L202-L210), [Historical Instrument ABI](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/sdk/oyster/types/abis/Instrument.ts#L143-L151)
 
-| Contract   | 1.0.1 entries | Base entries | Legacy union |
-| ---------- | ------------: | -----------: | -----------: |
-| Config     |            42 |           36 |           49 |
-| Gate       |            50 |           46 |           50 |
-| Instrument |           124 |          132 |          137 |
-| Observer   |            27 |           29 |           29 |
+| Contract   | 1.0.1 entries | Base entries | Base additions to legacy | Legacy entries |
+| ---------- | ------------: | -----------: | -----------------------: | -------------: |
+| Config     |            42 |           36 |                        4 |             46 |
+| Gate       |            50 |           46 |                        0 |             50 |
+| Instrument |           124 |          132 |                       12 |            136 |
+| Observer   |            27 |           29 |                        2 |             29 |
+| **Total**  |       **243** |      **243** |                   **18** |        **261** |
 
-The Base CexMarket and DexV2Market exports alias the matching 44-entry and 51-entry SDK ABIs. The legacy union deduplicates by ABI item type and canonical input signature. Where a name is overloaded, the historical item comes first for callers that look up a name without arguments.
+The Base CexMarket and DexV2Market exports alias the matching 44-entry and 51-entry SDK ABIs. The legacy tables reserve each published name by ABI item type, using a case-insensitive comparison across functions, events, and errors. Base additions include `batchPlace`, `setPlacePaused`, `setFundingHour`, `enableLpWhitelistForQuote`, `restrictLp`, `inquireByTick`, and `sizeToTick`. The pinned Base artifacts have no `getAccCompactEmaParam` or `batchGetQuotes` entries.
+
+Use the exact Base exports for `setLeverage(uint16,uint16)`, `isAuthorizedLp(address,address)`, `lpWhitelist(address,address)`, and `setLpWhiteList(address[],address[],bool[])`. The Base whitelist setter takes parallel arrays of quotes, users, and flags. [Base Instrument source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Instrument.sol#L176), [Base Config source](https://github.com/SynFutures/v3-contracts/blob/d8cb92db6/contracts/Config.sol#L93)
 
 ```mermaid
-%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 18, "rankSpacing": 28}}}%%
+%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "nodeSpacing": 14, "rankSpacing": 20}, "themeCSS": ".edgeLabel rect { opacity: 1; fill: #f8fafc; } .edgeLabel text { fill: #0f172a; }"}}%%
 flowchart LR
     classDef srcNode fill:#dbeafe,stroke:#1d4ed8,color:#0f172a,stroke-width:1.5px,font-size:11px
     classDef newNode fill:#dcfce7,stroke:#16a34a,color:#0f172a,stroke-width:1.5px,font-size:11px
     classDef chgNode fill:#fef3c7,stroke:#d97706,color:#0f172a,stroke-width:1.5px,font-size:11px
 
-    CFG["PerpInfo (8453)\npearlSpacing: 5\nResolvedPerpInfo"]:::chgNode
-    BASE["BASE_*_ABI\nBase d8cb92db6\n0 Blast entries"]:::newNode
-    LEG["LEGACY_*_ABI\n1.0.1 + Base union\n+ *_EVENTS_ABI"]:::chgNode
-    PRS["Parsers & Viem\nasInt128() halves\nPlacePaused topic"]:::srcNode
+    BASE["BASE_*_ABI\nBase d8cb92db6"]:::newNode
+    LEG["LEGACY_*_ABI\n243 from 1.0.1\n18 Base additions"]:::chgNode
+    SDK["SDK consumers\nBare-name calls\nInstrument events"]:::srcNode
 
-    CFG -->|"chain config"| BASE
-    BASE -->|"merged into"| LEG
-    LEG -->|"typed logs"| PRS
+    BASE -->|"new names"| LEG
+    LEG -->|"static exports"| SDK
 
     linkStyle default font-size:11px
 ```
 
 viem 2.58.7 can select the `PlacePaused()` error when `encodeEventTopics` receives a full Instrument ABI and the name `PlacePaused`. Consumers can pass `CURRENT_INSTRUMENT_EVENTS_ABI` (also exported as `INSTRUMENT_EVENTS_ABI`), `LEGACY_INSTRUMENT_EVENTS_ABI`, or `BASE_INSTRUMENT_EVENTS_ABI` to encode or filter the event. The full ABI supports decoding the resulting log and custom errors.
+
+All four legacy tables and all three Instrument event tables are static `as const` arrays. Browser bundlers can drop unused ABI exports, and the event tables retain their literal event names for viem.
 
 ## Implemented changes
 
@@ -236,7 +239,7 @@ The patch release entry for `@synfutures/perpv3-ts`.
 ```diff
 diff --git a/.changeset/s1-base-spacing-and-abis.md b/.changeset/s1-base-spacing-and-abis.md
 new file mode 100644
-index 0000000..0e2dfa8
+index 0000000..993ccd8
 --- /dev/null
 +++ b/.changeset/s1-base-spacing-and-abis.md
 @@ -0,0 +1,9 @@
@@ -246,9 +249,9 @@ index 0000000..0e2dfa8
 +
 +Set Base (`8453`) `pearlSpacing` to `5`. `getPerpInfo` returns `ResolvedPerpInfo` with a required `wethAddress`, and existing `PerpInfo` literals can omit it.
 +
-+Export the compiled Base contract ABIs as `BASE_*_ABI`. The `LEGACY_*_ABI` exports retain every 1.0.1 entry, including `Initialized(uint8)` and the existing leverage and LP whitelist signatures, alongside the Base additions. The Base Gate and Instrument compiler artifacts omit `Initialized(uint8)` because those contracts do not inherit OpenZeppelin `Initializable`.
++Export the compiled Base contract ABIs as `BASE_*_ABI`. The `LEGACY_*_ABI` exports preserve all 243 published Config, Gate, Instrument, and Observer entries and add Base entries with distinct names. Calls by bare name in ethers v5 remain unambiguous, including `setLeverage`, `isAuthorizedLp`, and `setLpWhiteList`. Use the Base exports for the compiled leverage and per-quote LP signatures.
 +
-+Export event-only Instrument ABIs for viem topic filtering, including `PlacePaused(bool)`. Add the current OneClickRouter and forwarder ABI entries, format the Gate `InvalidForwarderContext` error, and decode `UpdateFundingIndex` halves as signed `int128` values.
++Export event-only Instrument ABIs for viem topic filtering, including `PlacePaused(bool)`. The legacy tables and event-only exports are static literals so single-export browser bundles can drop unused ABIs. Add the current OneClickRouter and forwarder ABI entries, format the Gate `InvalidForwarderContext` error, and decode `UpdateFundingIndex` halves as signed `int128` values.
 ```
 
 ## Verification
@@ -261,7 +264,15 @@ Tier 1 Round 1 checks ran with Node 24.21.0 and pnpm 12.6.0.
 - The compiler comparison found zero missing or extra Base entries across all six contracts. All 243 published Config, Gate, Instrument, and Observer entries matched the legacy exports, with zero duplicate signatures.
 - The full test run passed all 37 unit suites (`432/432` tests, including all 26 S1 tests) and all 9 Anvil devnet suites (`28/28` tests), with zero skips.
 - The packed consumer passed `publint --strict`, `attw --profile node16`, and clean ESM, CJS, NodeNext, and browser checks on Node 22.12.0 and 24.21.0. The fixture accepted `PlacePaused` for all three event fragments and rejected unknown event names at compile time.
-- All five extracted diffs passed `git apply --check --whitespace=error` against the `origin/main` tree. The rendered diagram had no clipped labels and used 16 px native SVG text at a 720 px reading width and at full size. At a 342 px reading width the labels measured 15.2 px.
+- All five extracted diffs passed `git apply --check --whitespace=error` against the `origin/main` tree.
+
+Tier 1 Round 2 checks ran with Node 24.21.0 and pnpm 12.6.0.
+
+- `format:check`, `lint`, `build`, `typecheck:public`, `typecheck:tests`, and `git diff --check` passed.
+- All six Base exports matched the pinned compiler artifacts. All 243 published entries were preserved, with 18 Base additions and zero repeated names within an ABI item type. ethers 5.8.0 resolved every named entry in the four legacy tables and encoded the six legacy and Base calls by bare name.
+- All 37 unit suites (`430/430` tests, including all 24 S1 tests and equality between each static Instrument event table and the event entries of its full ABI) and all 9 Anvil devnet suites (`28/28` tests) passed with zero skips.
+- The clean packed consumer passed `publint --strict`, `attw --profile node16`, and ESM, CJS, NodeNext, and browser checks on Node 22.12.0 and 24.21.0. The minified browser ESM bundle for `CURRENT_GATE_ABI` alone fell from 55,754 to 6,950 bytes. The check enforces a 15,000-byte limit and verifies that `TradeStabilityFeeLimit` and `UpdateFundingIndex` are absent.
+- All five updated Markdown patches passed `git apply --check --whitespace=error` against `origin/main`. The three-node left-to-right diagram measured 675.7 px wide in a 720 px Markdown reading column. Node and edge labels rendered as native SVG text at 11 px in the preview and at full size, with every label visible.
 
 ## Discussion record
 
@@ -273,9 +284,12 @@ Times are in `Asia/Shanghai` (`UTC+08:00`).
 | 2026-12-06 20:05–20:14 | **First-hand contract & RPC verification.** Verified live `Gate.weth()` via RPC across Base (`8453`), Monad Mainnet (`143`), and Monad Testnet (`10143`). Compiled `v3-contracts` `origin/base-main` (`d8cb92db6`) and compared against `origin/main` (`5bd3b4f35`), confirming `Instrument` ABIs merge external linked library events/errors (`LibEvent`, `Oyster`, `Liquidity`, `Broker`, `LibErc20`, `InstrumentProxy`) and identifying exact Blast-only vs Base/Monad diffs.                                                                                                                                               |
 | 2026-12-06 20:18–20:32 | **Implementation, preflight gates, and Draft PR #66.** Implemented surgical ABI sync, `PerpInfo` updates, signed `UpdateFundingIndex` + new event/error formatters, unit tests (`baseSpacingAbisAndParser.test.ts`), and changeset; verified `oxlint`, `tsc`, `37/37` unit + `9/9` Anvil devnet suites, `verify-consumer.mjs`, and S1–S7 preflight gates; committed `5e9c8552f7fdcdb8d7a588d2b1f1f9c90995ed1b` and opened Draft [PR #66](https://github.com/SynFutures/ts-sdk/pull/66).                                                                                                                                        |
 | 2026-12-06 20:45–21:12 | **Cross-AI Tier 1 Round 1 (`gpt-6.2-sol` `xhigh` + `dot-pr-review`).** Addressed `[P1]` / `P2` / `P3` patch-release compatibility (`PerpInfo.wethAddress?` + `ResolvedPerpInfo`, exact compiled `BASE_*_ABI` exports alongside zero-drop `LEGACY_*_ABI` union preserving `1.0.1` entries including `setLeverage(uint8)` and `Initialized(uint8)`) and `[P2]` event-only `*_INSTRUMENT_EVENTS_ABI` fragments for `viem@2.58.7` `PlacePaused` topic encoding plus `Gate` `InvalidForwarderContext` parser coverage ([#pullrequestreview-6210722957](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210722957)). |
+| 2026-12-06 22:12       | **Tier 1 Round 2.** Preserved 1.0.1 name-based calls by excluding four conflicting Base functions from legacy tables. Emitted the legacy and Instrument event tables as static arrays and added a Gate-only packed bundle regression check. Updated the changeset, entry counts, and rendered diagram.                                                                                                                                                                                                                                                                                                                         |
 
 ## Lessons learned from cross-AI reviews
 
-- **`gpt-6.2-sol` [P1] and `dot-pr-review` P2.** Patch compatibility covers TypeScript object shapes and public ABI entries. The resolved metadata type gives chain lookups a required address while preserving old literals. The legacy ABI union retains all published entries, and tests pin both baselines and encode both leverage and LP authorization overloads. [Tier 1 finding](https://github.com/SynFutures/ts-sdk/pull/66#discussion_r4816837891), [Watcher review](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210650214)
+- **`gpt-6.2-sol` [P1] and `dot-pr-review` P2.** Patch compatibility covers TypeScript object shapes and public ABI entries. The resolved metadata type gives chain lookups a required address while preserving old literals. Tests pin both the published and compiled ABI baselines. [Tier 1 finding](https://github.com/SynFutures/ts-sdk/pull/66#discussion_r4816837891), [Watcher review](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210650214)
 - **`gpt-6.2-sol` [P2].** When an event and an error share a name, test viem's topic encoder with the exported ABI shape. The event-only fragments retain literal event types. Tests exercise topic encoding, full ABI log decoding, and parser output, while the packed consumer checks that unknown event names fail type checking. [Tier 1 finding](https://github.com/SynFutures/ts-sdk/pull/66#discussion_r4816837893)
-- **`dot-pr-review` P3.** Compiler output and checked-in SDK artifacts at the same revision can describe different surfaces. Pin the compiler and the historical export independently. The Gate and Instrument compiler artifacts explain the Base omission of `Initialized(uint8)`, and the 1.0.1 export explains its presence in the legacy union. [Watcher review](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210650214), [Tracker follow-up](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210657035)
+- **`dot-pr-review` P3.** Compiler output and checked-in SDK artifacts at the same revision can describe different surfaces. Pin the compiler and the historical export independently. The Gate and Instrument compiler artifacts explain the Base omission of `Initialized(uint8)`, and the 1.0.1 export explains its presence in the legacy tables. [Watcher review](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210650214), [Tracker follow-up](https://github.com/SynFutures/ts-sdk/pull/66#pullrequestreview-6210657035)
+- **Tier 1 Round 2 [P2], name-based lookup.** Preserving a canonical signature also requires preserving how consumers select it. ethers v5 requires a single match for bare names. Check name uniqueness by item type and encode the published and compiled calls against their respective exports.
+- **Tier 1 Round 2 [P2], browser bundles.** Top-level array filters and spreads can retain ABI tables in a single-export bundle. Keep public fragments literal, check them against the full tables in Jest, and measure a minified bundle from the packed entry point.

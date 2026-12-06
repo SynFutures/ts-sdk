@@ -1942,7 +1942,756 @@ export const BASE_INSTRUMENT_ABI = [
 ] as const;
 
 // Use these event definitions when a full ABI has an error with the same name.
-export const BASE_INSTRUMENT_EVENTS_ABI: readonly Extract<
-    (typeof BASE_INSTRUMENT_ABI)[number],
-    { readonly type: 'event' }
->[] = BASE_INSTRUMENT_ABI.filter((item) => item.type === 'event');
+export const BASE_INSTRUMENT_EVENTS_ABI = [
+    {
+        name: 'Add',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int24',
+                name: 'tickLower',
+            },
+            {
+                type: 'int24',
+                name: 'tickUpper',
+            },
+            {
+                type: 'tuple',
+                name: 'range',
+                components: [
+                    {
+                        type: 'uint128',
+                        name: 'liquidity',
+                    },
+                    {
+                        type: 'uint128',
+                        name: 'entryFeeIndex',
+                    },
+                    {
+                        type: 'uint96',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'uint160',
+                        name: 'sqrtEntryPX96',
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        name: 'Adjust',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int256',
+                name: 'net',
+            },
+        ],
+    },
+    {
+        name: 'Cancel',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int24',
+                name: 'tick',
+            },
+            {
+                type: 'uint32',
+                name: 'nonce',
+            },
+            {
+                type: 'uint256',
+                name: 'fee',
+            },
+            {
+                type: 'tuple',
+                name: 'pic',
+                components: [
+                    {
+                        type: 'int256',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'size',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entryNotional',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entrySocialLossIndex',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'entryFundingIndex',
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        name: 'ClaimProtocolFee',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'uint256',
+                name: 'amount',
+            },
+        ],
+    },
+    {
+        name: 'DeleteContext',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+        ],
+    },
+    {
+        name: 'DonateInsuranceFund',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'donator',
+                indexed: true,
+            },
+            {
+                type: 'uint256',
+                name: 'amount',
+            },
+        ],
+    },
+    {
+        name: 'Fill',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int24',
+                name: 'tick',
+            },
+            {
+                type: 'uint32',
+                name: 'nonce',
+            },
+            {
+                type: 'uint256',
+                name: 'fee',
+            },
+            {
+                type: 'tuple',
+                name: 'pic',
+                components: [
+                    {
+                        type: 'int256',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'size',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entryNotional',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entrySocialLossIndex',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'entryFundingIndex',
+                    },
+                ],
+            },
+            {
+                type: 'address',
+                name: 'operator',
+            },
+            {
+                type: 'uint256',
+                name: 'tip',
+            },
+        ],
+    },
+    {
+        name: 'FundingFee',
+        type: 'event',
+        inputs: [
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int256',
+                name: 'funding',
+            },
+        ],
+    },
+    {
+        name: 'Liquidate',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'uint256',
+                name: 'amount',
+            },
+            {
+                type: 'uint256',
+                name: 'mark',
+            },
+            {
+                type: 'address',
+                name: 'target',
+            },
+            {
+                type: 'int256',
+                name: 'size',
+            },
+        ],
+    },
+    {
+        name: 'Place',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int24',
+                name: 'tick',
+            },
+            {
+                type: 'uint32',
+                name: 'nonce',
+            },
+            {
+                type: 'tuple',
+                name: 'order',
+                components: [
+                    {
+                        type: 'uint128',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'int128',
+                        name: 'size',
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        name: 'PlacePaused',
+        type: 'event',
+        inputs: [
+            {
+                type: 'bool',
+                name: 'paused',
+            },
+        ],
+    },
+    {
+        name: 'RecycleInsuranceFund',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'uint256',
+                name: 'amount',
+            },
+        ],
+    },
+    {
+        name: 'Remove',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int24',
+                name: 'tickLower',
+            },
+            {
+                type: 'int24',
+                name: 'tickUpper',
+            },
+            {
+                type: 'uint256',
+                name: 'fee',
+            },
+            {
+                type: 'tuple',
+                name: 'pic',
+                components: [
+                    {
+                        type: 'int256',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'size',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entryNotional',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entrySocialLossIndex',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'entryFundingIndex',
+                    },
+                ],
+            },
+            {
+                type: 'address',
+                name: 'operator',
+            },
+            {
+                type: 'uint256',
+                name: 'tip',
+            },
+        ],
+    },
+    {
+        name: 'Settle',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'uint256',
+                name: 'settlement',
+            },
+            {
+                type: 'uint256',
+                name: 'balance',
+            },
+            {
+                type: 'address',
+                name: 'operator',
+            },
+        ],
+    },
+    {
+        name: 'Sweep',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int256',
+                name: 'size',
+            },
+            {
+                type: 'int256',
+                name: 'takenSize',
+            },
+            {
+                type: 'uint256',
+                name: 'takenValue',
+            },
+            {
+                type: 'uint256',
+                name: 'entryNotional',
+            },
+            {
+                type: 'uint16',
+                name: 'feeRatio',
+            },
+            {
+                type: 'uint160',
+                name: 'sqrtPX96',
+            },
+            {
+                type: 'uint256',
+                name: 'mark',
+            },
+            {
+                type: 'address',
+                name: 'operator',
+            },
+        ],
+    },
+    {
+        name: 'Trade',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'int256',
+                name: 'size',
+            },
+            {
+                type: 'uint256',
+                name: 'amount',
+            },
+            {
+                type: 'int256',
+                name: 'takenSize',
+            },
+            {
+                type: 'uint256',
+                name: 'takenValue',
+            },
+            {
+                type: 'uint256',
+                name: 'entryNotional',
+            },
+            {
+                type: 'uint16',
+                name: 'feeRatio',
+            },
+            {
+                type: 'uint160',
+                name: 'sqrtPX96',
+            },
+            {
+                type: 'uint256',
+                name: 'mark',
+            },
+        ],
+    },
+    {
+        name: 'UpdateAmmStatus',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'uint8',
+                name: 'status',
+            },
+            {
+                type: 'uint160',
+                name: 'sqrtPX96',
+            },
+            {
+                type: 'uint256',
+                name: 'mark',
+            },
+        ],
+    },
+    {
+        name: 'UpdateCondition',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'timestamp',
+            },
+            {
+                type: 'uint8',
+                name: 'condition',
+            },
+        ],
+    },
+    {
+        name: 'UpdateFeeState',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'uint128',
+                name: 'feeIndex',
+            },
+            {
+                type: 'uint128',
+                name: 'protocolFee',
+            },
+        ],
+    },
+    {
+        name: 'UpdateFundingHour',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint8',
+                name: 'fundingHour',
+            },
+        ],
+    },
+    {
+        name: 'UpdateFundingIndex',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint256',
+                name: 'fundingIndex',
+            },
+        ],
+    },
+    {
+        name: 'UpdateMarginRatio',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint16',
+                name: 'initialMarginRatio',
+            },
+            {
+                type: 'uint16',
+                name: 'maintenanceMarginRatio',
+            },
+        ],
+    },
+    {
+        name: 'UpdateParam',
+        type: 'event',
+        inputs: [
+            {
+                type: 'tuple',
+                name: 'param',
+                components: [
+                    {
+                        type: 'uint128',
+                        name: 'minMarginAmount',
+                    },
+                    {
+                        type: 'uint16',
+                        name: 'tradingFeeRatio',
+                    },
+                    {
+                        type: 'uint16',
+                        name: 'protocolFeeRatio',
+                    },
+                    {
+                        type: 'uint64',
+                        name: 'stabilityFeeRatioParam',
+                    },
+                    {
+                        type: 'uint8',
+                        name: 'qtype',
+                    },
+                    {
+                        type: 'uint128',
+                        name: 'tip',
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        name: 'UpdatePosition',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'address',
+                name: 'trader',
+                indexed: true,
+            },
+            {
+                type: 'tuple',
+                name: 'pic',
+                components: [
+                    {
+                        type: 'int256',
+                        name: 'balance',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'size',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entryNotional',
+                    },
+                    {
+                        type: 'uint256',
+                        name: 'entrySocialLossIndex',
+                    },
+                    {
+                        type: 'int256',
+                        name: 'entryFundingIndex',
+                    },
+                ],
+            },
+        ],
+    },
+    {
+        name: 'UpdateSocialLossInsuranceFund',
+        type: 'event',
+        inputs: [
+            {
+                type: 'uint32',
+                name: 'expiry',
+                indexed: true,
+            },
+            {
+                type: 'uint128',
+                name: 'longSocialLossIndex',
+            },
+            {
+                type: 'uint128',
+                name: 'shortSocialLossIndex',
+            },
+            {
+                type: 'uint128',
+                name: 'insuranceFund',
+            },
+        ],
+    },
+    {
+        name: 'AdminChanged',
+        type: 'event',
+        inputs: [
+            {
+                type: 'address',
+                name: 'previousAdmin',
+            },
+            {
+                type: 'address',
+                name: 'newAdmin',
+            },
+        ],
+    },
+    {
+        name: 'BeaconUpgraded',
+        type: 'event',
+        inputs: [
+            {
+                type: 'address',
+                name: 'beacon',
+                indexed: true,
+            },
+        ],
+    },
+    {
+        name: 'Upgraded',
+        type: 'event',
+        inputs: [
+            {
+                type: 'address',
+                name: 'implementation',
+                indexed: true,
+            },
+        ],
+    },
+] as const;

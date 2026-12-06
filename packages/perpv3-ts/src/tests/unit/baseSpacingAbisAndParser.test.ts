@@ -55,6 +55,10 @@ function abiSignature(item: Abi[number]): string {
     return 'name' in item ? `${item.type} ${toFunctionSignature(formatAbiItem(item))}` : item.type;
 }
 
+function abiName(item: Abi[number]): string {
+    return 'name' in item ? `${item.type} ${item.name.toLowerCase()}` : item.type;
+}
+
 // Hash complete ABI entries using sorted object keys and an order-independent entry list.
 function abiFingerprint(abi: Abi): string {
     const entries = abi.map((item) =>
@@ -79,15 +83,13 @@ const abiBaselines = [
         base: BASE_CONFIG_ABI,
         legacy: LEGACY_CONFIG_ABI,
         baseFingerprint: '5bcb82d991ceeab7ef51602907bf67ca50c980a38adeb892e1ed63746339235e',
+        legacy101Count: 42,
         legacy101Fingerprint: 'f7d8720bb876f3e7c16a4ce64964742b2ce341f065944494c801b0ed485b28bf',
         baseAdditions: [
             'event EnableLpWhitelistForQuote(address,bool)',
             'event SetLpWhitelistForQuote(address,address,bool)',
             'function enableLpWhitelistForQuote(address,bool)',
-            'function isAuthorizedLp(address,address)',
-            'function lpWhitelist(address,address)',
             'function restrictLp(address)',
-            'function setLpWhiteList(address[],address[],bool[])',
         ],
     },
     {
@@ -95,6 +97,7 @@ const abiBaselines = [
         base: BASE_GATE_ABI,
         legacy: LEGACY_GATE_ABI,
         baseFingerprint: '34e36429959820ec4abec5c056a0d11551e4615aba98ffaa8bac27d320abeb5b',
+        legacy101Count: 50,
         legacy101Fingerprint: '60184adb7b3eab8661691a2d8d8ca7f4c41310aa054e34d4c106145e1869c804',
         baseAdditions: [],
     },
@@ -103,6 +106,7 @@ const abiBaselines = [
         base: BASE_INSTRUMENT_ABI,
         legacy: LEGACY_INSTRUMENT_ABI,
         baseFingerprint: 'c0b85256f62f61be3114f67a9fb53778f9889cd9377f95e31d7551d9df21c734',
+        legacy101Count: 124,
         legacy101Fingerprint: '34644a6b58c820bd0bbf7fbe69effbec93447e16ea3d1e1433592b5b8ab4d710',
         baseAdditions: [
             'error BadInitialMarginRatio()',
@@ -114,7 +118,6 @@ const abiBaselines = [
             'function fundingHour()',
             'function placePaused()',
             'function setFundingHour(uint8)',
-            'function setLeverage(uint16,uint16)',
             'function setPlacePaused(bool)',
             'event PlacePaused(bool)',
             'event UpdateFundingHour(uint8)',
@@ -125,6 +128,7 @@ const abiBaselines = [
         base: BASE_OBSERVER_ABI,
         legacy: LEGACY_OBSERVER_ABI,
         baseFingerprint: 'efe5e721c601f9fb2d6e522deb6ca2e36552bfba10ae072649d98d6eacd9cc9c',
+        legacy101Count: 27,
         legacy101Fingerprint: 'b9e2d225f142c62bcac8386e498c8c08e6a954b7c309cf56e54c1e35c7884605',
         baseAdditions: ['function inquireByTick(address,uint32,int24)', 'function sizeToTick(address,uint32,int24)'],
     },
@@ -133,6 +137,7 @@ const abiBaselines = [
     base: Abi;
     legacy: Abi;
     baseFingerprint: string;
+    legacy101Count: number;
     legacy101Fingerprint: string;
     baseAdditions: string[];
 }[];
@@ -183,15 +188,20 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
 
     describe('Base ABI provenance and 1.0.1 compatibility', () => {
         test.each(abiBaselines)(
-            '$contract matches the compiler ABI and retains every 1.0.1 entry',
-            ({ base, legacy, baseFingerprint, legacy101Fingerprint, baseAdditions }) => {
+            '$contract retains every 1.0.1 entry and adds only distinct Base names',
+            ({ base, legacy, baseFingerprint, legacy101Count, legacy101Fingerprint, baseAdditions }) => {
                 expect(abiFingerprint(base)).toBe(baseFingerprint);
-                expect(legacy).toEqual(expect.arrayContaining([...base]));
-                expect(new Set(legacy.map(abiSignature)).size).toBe(legacy.length);
+                expect(new Set(legacy.map(abiName)).size).toBe(legacy.length);
 
-                const additions = new Set(baseAdditions);
-                const published = legacy.filter((item) => !additions.has(abiSignature(item)));
+                const additionSignatures = new Set(baseAdditions);
+                const published = legacy.filter((item) => !additionSignatures.has(abiSignature(item)));
+                expect(published).toHaveLength(legacy101Count);
                 expect(abiFingerprint(published)).toBe(legacy101Fingerprint);
+
+                const publishedNames = new Set(published.map(abiName));
+                const additions = base.filter((item) => !publishedNames.has(abiName(item)));
+                expect(additions.map(abiSignature)).toEqual(baseAdditions);
+                expect(legacy.filter((item) => additionSignatures.has(abiSignature(item)))).toEqual(additions);
             }
         );
 
@@ -240,28 +250,49 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
             });
         });
 
-        test.each([
-            { signature: 'setLeverage(uint8)', args: [3] as const },
-            { signature: 'setLeverage(uint16,uint16)', args: [500, 250] as const },
-        ])('encodes and decodes $signature on the legacy Instrument ABI', ({ signature, args }) => {
-            const calldata = encodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, functionName: 'setLeverage', args });
-            expect(calldata.slice(0, 10)).toBe(toFunctionSelector(signature));
-            expect(decodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, data: calldata })).toEqual({
+        test('encodes the published leverage and LP calls by bare name on the legacy ABIs', () => {
+            const user = '0x0000000000000000000000000000000000001111';
+            const leverage = encodeFunctionData({
+                abi: LEGACY_INSTRUMENT_ABI,
                 functionName: 'setLeverage',
-                args,
+                args: [3],
             });
+            const authorized = encodeFunctionData({
+                abi: LEGACY_CONFIG_ABI,
+                functionName: 'isAuthorizedLp',
+                args: [user],
+            });
+            const whitelist = encodeFunctionData({
+                abi: LEGACY_CONFIG_ABI,
+                functionName: 'setLpWhiteList',
+                args: [[user], [true]],
+            });
+            expect(leverage.slice(0, 10)).toBe(toFunctionSelector('setLeverage(uint8)'));
+            expect(authorized.slice(0, 10)).toBe(toFunctionSelector('isAuthorizedLp(address)'));
+            expect(whitelist.slice(0, 10)).toBe(toFunctionSelector('setLpWhiteList(address[],bool[])'));
         });
 
-        test.each([
-            { signature: 'isAuthorizedLp(address)', args: [zeroAddress] as const },
-            { signature: 'isAuthorizedLp(address,address)', args: [zeroAddress, zeroAddress] as const },
-        ])('encodes and decodes $signature on the legacy Config ABI', ({ signature, args }) => {
-            const calldata = encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'isAuthorizedLp', args });
-            expect(calldata.slice(0, 10)).toBe(toFunctionSelector(signature));
-            expect(decodeFunctionData({ abi: LEGACY_CONFIG_ABI, data: calldata })).toEqual({
-                functionName: 'isAuthorizedLp',
-                args,
+        test('encodes the compiled leverage and per-quote LP calls by bare name on the Base ABIs', () => {
+            const user = '0x0000000000000000000000000000000000001111';
+            const quote = '0x0000000000000000000000000000000000002222';
+            const leverage = encodeFunctionData({
+                abi: BASE_INSTRUMENT_ABI,
+                functionName: 'setLeverage',
+                args: [500, 250],
             });
+            const authorized = encodeFunctionData({
+                abi: BASE_CONFIG_ABI,
+                functionName: 'isAuthorizedLp',
+                args: [quote, user],
+            });
+            const whitelist = encodeFunctionData({
+                abi: BASE_CONFIG_ABI,
+                functionName: 'setLpWhiteList',
+                args: [[quote], [user], [true]],
+            });
+            expect(leverage.slice(0, 10)).toBe(toFunctionSelector('setLeverage(uint16,uint16)'));
+            expect(authorized.slice(0, 10)).toBe(toFunctionSelector('isAuthorizedLp(address,address)'));
+            expect(whitelist.slice(0, 10)).toBe(toFunctionSelector('setLpWhiteList(address[],address[],bool[])'));
         });
 
         test('decodes historical Initialized(uint8) logs from Gate and Instrument', () => {
@@ -338,10 +369,11 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
     });
 
     test.each([
-        { version: 'current', events: CURRENT_INSTRUMENT_EVENTS_ABI },
-        { version: 'legacy', events: LEGACY_INSTRUMENT_EVENTS_ABI },
-        { version: 'Base', events: BASE_INSTRUMENT_EVENTS_ABI },
-    ])('round-trips a PlacePaused log using the $version event fragment', async ({ events }) => {
+        { version: 'current', abi: CURRENT_INSTRUMENT_ABI, events: CURRENT_INSTRUMENT_EVENTS_ABI },
+        { version: 'legacy', abi: LEGACY_INSTRUMENT_ABI, events: LEGACY_INSTRUMENT_EVENTS_ABI },
+        { version: 'Base', abi: BASE_INSTRUMENT_ABI, events: BASE_INSTRUMENT_EVENTS_ABI },
+    ])('matches all $version Instrument events and round-trips a PlacePaused log', async ({ abi, events }) => {
+        expect(events).toEqual(abi.filter((item) => item.type === 'event'));
         const [topic] = encodeEventTopics({ abi: events, eventName: 'PlacePaused' });
         expect(topic).toBe(toEventSelector('PlacePaused(bool)'));
         const log = decodeEventLog({
