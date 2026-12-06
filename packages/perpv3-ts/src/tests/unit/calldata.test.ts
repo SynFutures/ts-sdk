@@ -14,7 +14,7 @@ import {
     CURRENT_INSTRUMENT_ABI,
     ERC20_WITH_PERMIT_ABI,
 } from '../../abis';
-import { contractCallEncoder } from '../../frontend/calldata';
+import { GATE_NATIVE_TOKEN_ADDRESS, ONE_CLICK_ROUTER_EXECUTE_ABI, contractCallEncoder } from '../../frontend/calldata';
 import { Side, UserSetting } from '../../types';
 import {
     encodeCancelParam,
@@ -38,6 +38,7 @@ const userSetting = new UserSetting({
 });
 const deadline = now + 3600;
 const decodeInstrument = (data: Hex) => decodeFunctionData({ abi: CURRENT_INSTRUMENT_ABI, data });
+const decodeOneClickRouter = (data: Hex) => decodeFunctionData({ abi: ONE_CLICK_ROUTER_EXECUTE_ABI, data });
 const decodeRouter = (data: Hex) => decodeFunctionData({ abi: CURRENT_GELATO_RELAY_ROUTER_ABI, data });
 
 beforeEach(() => {
@@ -85,9 +86,30 @@ describe('frontend calldata encoding', () => {
         expect(decodeInstrument(tx.data)).toEqual({ functionName: 'trade', args: [tradeArgs] });
     });
 
-    it('routes a tradeFor call through the router batch when a sub-account is configured', () => {
+    it('routes a tradeFor call through OneClickRouter.execute by default and GelatoRelayRouter when opted in', () => {
+        const oneClickTx = contractCallEncoder.encodeMarketOrder(marketParam, {
+            route: 'router',
+            traderAddress,
+            routerAddress,
+        });
+        const oneClickDecoded = decodeOneClickRouter(oneClickTx.data);
+
+        expect(oneClickTx).toMatchObject({ to: routerAddress, value: 0n });
+        expect(oneClickDecoded.functionName).toBe('execute');
+        const [oneClickUser, oneClickTargets, oneClickCallDatas] = oneClickDecoded.args as readonly [
+            string,
+            readonly string[],
+            readonly Hex[],
+        ];
+        expect([oneClickUser, oneClickTargets]).toEqual([traderAddress, [instrumentAddress]]);
+        expect(decodeInstrument(oneClickCallDatas[0])).toEqual({
+            functionName: 'tradeFor',
+            args: [traderAddress, tradeArgs],
+        });
+
         const tx = contractCallEncoder.encodeMarketOrder(marketParam, {
             route: 'router',
+            routerType: 'gelato',
             traderAddress,
             subAccountAddress,
             routerAddress,
@@ -205,29 +227,23 @@ describe('frontend calldata encoding', () => {
         expect(decodeInstrument(tx.data)).toEqual({ functionName: 'settle', args: [1_700_000_000, targetAddress] });
     });
 
-    it('forwards a native deposit through the requested router and preserves its value', () => {
+    it('normalizes direct native deposits to GATE_NATIVE_TOKEN_ADDRESS and rejects delegated native depositFor', () => {
         const gate = { address: '0x0000000000000000000000000000000000000066', version: 'current' } as const;
         const tokenAddress = '0x0000000000000000000000000000000000000000';
-        const tx = contractCallEncoder.encodeDeposit({ tokenAddress, amount: 75n }, gate, {
-            route: 'router',
-            routerAddress,
-            subAccountAddress,
-            traderAddress,
+        const directTx = contractCallEncoder.encodeDeposit({ tokenAddress, amount: 75n }, gate);
+        expect(directTx).toMatchObject({ to: gate.address, value: 75n });
+        expect(decodeFunctionData({ abi: CURRENT_GATE_ABI, data: directTx.data })).toEqual({
+            functionName: 'deposit',
+            args: [encodeDepositParam(GATE_NATIVE_TOKEN_ADDRESS, 75n)],
         });
-        expect(tx).toMatchObject({ to: routerAddress, value: 75n });
-        const outer = decodeRouter(tx.data);
-        const [sub, trader, target, inner, strict] = outer.args as readonly [string, string, string, Hex, boolean];
-        expect([outer.functionName, sub, trader, target, strict]).toEqual([
-            'batch',
-            subAccountAddress,
-            traderAddress,
-            gate.address,
-            false,
-        ]);
-        expect(decodeFunctionData({ abi: CURRENT_GATE_ABI, data: inner })).toEqual({
-            functionName: 'depositFor',
-            args: [traderAddress, encodeDepositParam(tokenAddress, 75n)],
-        });
+
+        expect(() =>
+            contractCallEncoder.encodeDeposit({ tokenAddress, amount: 75n }, gate, {
+                route: 'router',
+                routerAddress,
+                traderAddress,
+            })
+        ).toThrow('Delegated native token deposits are not supported');
     });
 
     it('uses ABI order for gate for-call encoding', () => {
@@ -248,6 +264,7 @@ describe('frontend calldata encoding', () => {
         expect(() =>
             contractCallEncoder.encodeDeposit({ tokenAddress, amount }, gateAddress, {
                 route: 'router',
+                routerType: 'gelato',
                 traderAddress,
                 routerAddress,
             } as never)

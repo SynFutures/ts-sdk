@@ -14,23 +14,23 @@ import {
 } from '@synfutures/viem-kit/utils';
 import { CURRENT_GATE_ABI, getABI } from '@synfutures/perpv3-ts/abis';
 import { createGateParser } from '@synfutures/perpv3-ts/parsers';
-import { contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
+import { GATE_NATIVE_TOKEN_ADDRESS, contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
 
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
 if (!selectedGate.length) throw new Error('Missing current Gate ABI');
 
-const payload = encodeDepositParam(zeroAddress, 1n);
+const payload = encodeDepositParam(GATE_NATIVE_TOKEN_ADDRESS, 1n);
 const request = {
     address: zeroAddress,
     abi: CURRENT_GATE_ABI,
     functionName: 'deposit',
     args: [payload],
 } satisfies TypedWriteRequest<typeof CURRENT_GATE_ABI, 'deposit'>;
-const encoded = contractCallEncoder.encodeDeposit(
+const encodedDeposit = contractCallEncoder.encodeDeposit(
     { tokenAddress: zeroAddress, amount: 1n },
     { address: zeroAddress, version: 'legacy' }
-).data;
-if (encoded !== encodeFunctionData(request)) {
+);
+if (encodedDeposit.data !== encodeFunctionData(request) || encodedDeposit.value !== 1n) {
     throw new Error('Encoder calldata differs from the contract ABI');
 }
 if (typeof PerpClient !== 'function' || !createGateParser().parseTransaction) {
