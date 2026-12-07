@@ -1,6 +1,7 @@
 import { zeroAddress, type Address } from 'viem';
 import { AddInput, RemoveInput } from '../../actions/range';
 import { BatchOrderSizeDistribution, ScaledLimitOrderInput } from '../../actions/scaledLimitOrder';
+import { buildDepthLevels } from '../../utils/depth';
 import { getDepthRangeDataByLiquidityDetails } from '../../frontend/chart';
 import { MAX_SQRT_RATIO, MAX_TICK, MAX_UINT_128, MIN_SQRT_RATIO, MIN_TICK, Q96, WAD } from '../../constants';
 import {
@@ -870,6 +871,26 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         expect(order.marginForLeverage(WAD, 5n * WAD)).toBe(wdivUp(wmulUp(tickToWad(1), 10n * WAD), 5n * WAD));
     });
 
+    it.each([true, false])(
+        'includes the final AMM interval and resting order with a partial last bucket (asks=%s)',
+        (right) => {
+            const liquidity = 1_000_000n * WAD;
+            const endTick = right ? 2 : -2;
+            const end = tickToSqrtX96(endTick);
+            const delta = (from: bigint, to: bigint) => {
+                const numerator = liquidity * Q96 * abs(to - from);
+                const denominator = from * to;
+                return right ? numerator / denominator : (numerator + denominator - 1n) / denominator;
+            };
+            const first = right ? tickToSqrtX96(1) : Q96;
+            const ammBase = delta(Q96, first) + delta(first, end);
+            const noOrder = buildDepthLevels(Q96, liquidity, 0, 2, new Map(), 5, 1, 0, right);
+            expect(noOrder).toEqual([{ tick: endTick, price: tickToWad(endTick), baseQuantity: ammBase }]);
+            const pearls = new Map([[endTick, { liquidityNet: 0n, left: right ? -WAD : WAD }]]);
+            expect(buildDepthLevels(Q96, liquidity, 0, 2, pearls, 5, 1, 0, right)[0]?.baseQuantity).toBe(ammBase + WAD);
+        }
+    );
+
     it('preserves ask/bid depth and boundary resting order quantity in getDepthRangeDataByLiquidityDetails', () => {
         const ammTick = 49;
         const baseLiquidityDetails = {
@@ -913,7 +934,7 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         );
 
         expect(depth.right.map((level) => level.tick)).toEqual([50]);
-        expect(depth.left.map((level) => level.tick)).toEqual([48]);
+        expect(depth.left.map((level) => level.tick)).toEqual([48, 47]);
         expect(depth.right[0]!.base - depthWithoutOrder.right[0]!.base).toBeCloseTo(2, 12);
 
         // Adding a 1-base ask at endTick when size > tickDelta increases depth by exactly 1 WAD (no extra AMM interval)
