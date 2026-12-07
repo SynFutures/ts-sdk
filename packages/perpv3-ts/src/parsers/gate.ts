@@ -120,6 +120,9 @@ const gateErrorParsers: ErrorParserMap = {
     NotHandler() {
         return 'NotHandler';
     },
+    InvalidForwarderContext() {
+        return 'InvalidForwarderContext';
+    },
 };
 
 export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRENT_GATE_ABI> {

@@ -1,5 +1,4 @@
-// Auto-generated from Config.json.
-// Do not edit manually. Regenerate via scripts when source ABI changes.
+// SDK 1.0.1 entries followed by Base entries with distinct ABI item names.
 
 export const LEGACY_CONFIG_ABI = [
     {
@@ -567,5 +566,70 @@ export const LEGACY_CONFIG_ABI = [
             },
         ],
         outputs: [],
+    },
+    {
+        name: 'EnableLpWhitelistForQuote',
+        type: 'event',
+        inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
+            {
+                type: 'bool',
+                name: 'restricted',
+            },
+        ],
+    },
+    {
+        name: 'SetLpWhitelistForQuote',
+        type: 'event',
+        inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
+            {
+                type: 'address',
+                name: 'user',
+            },
+            {
+                type: 'bool',
+                name: 'authorized',
+            },
+        ],
+    },
+    {
+        name: 'enableLpWhitelistForQuote',
+        type: 'function',
+        stateMutability: 'nonpayable',
+        inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
+            {
+                type: 'bool',
+                name: 'enable',
+            },
+        ],
+        outputs: [],
+    },
+    {
+        name: 'restrictLp',
+        type: 'function',
+        stateMutability: 'view',
+        inputs: [
+            {
+                type: 'address',
+                name: 'quote',
+            },
+        ],
+        outputs: [
+            {
+                type: 'bool',
+                name: 'restricted',
+            },
+        ],
     },
 ] as const;

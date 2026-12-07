@@ -91,7 +91,7 @@ export function encodeMarketOrderTransaction(
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'tradeFor',
             args: [traderAddress, txArgs],
         });
@@ -101,7 +101,7 @@ export function encodeMarketOrderTransaction(
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'trade',
             args: [txArgs],
         })
@@ -127,7 +127,7 @@ export function encodeLimitOrderTransaction(param: LimitOrderEncodingParam, opti
         return encodeForCallTransaction(
             param.instrument.address,
             encodeFunctionData({
-                abi: getABI(param.instrument.version, 'Instrument'),
+                abi: getABI(param.instrument, 'Instrument'),
                 functionName: 'placeFor',
                 args: [traderAddress, txArgs],
             }),
@@ -138,7 +138,7 @@ export function encodeLimitOrderTransaction(param: LimitOrderEncodingParam, opti
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'place',
             args: [txArgs],
         })
@@ -158,13 +158,13 @@ export function encodeCancelOrderTransaction(
     const useCancelFor = isDelegated(options);
     const encodeCancelFor = (traderAddress: Address, ticks: number[]) =>
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'cancelFor',
             args: [traderAddress, encodeCancel(ticks)],
         });
     const encodeDirectCancel = (ticks: number[]) =>
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'cancel',
             args: [encodeCancel(ticks)],
         });
@@ -223,7 +223,7 @@ export function encodeAdjustMarginTransaction(
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'tradeFor',
             args: [traderAddress, txArgs],
         });
@@ -233,7 +233,7 @@ export function encodeAdjustMarginTransaction(
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'trade',
             args: [txArgs],
         })
@@ -261,7 +261,7 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'batchPlaceFor',
             args: [traderAddress, txArgs],
         });
@@ -271,7 +271,7 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'batchPlace',
             args: [txArgs],
         })
@@ -308,12 +308,12 @@ export function encodeCrossLimitOrderTransaction(
         const traderAddress = options.traderAddress;
         const callDatas = [
             encodeFunctionData({
-                abi: getABI(param.instrument.version, 'Instrument'),
+                abi: getABI(param.instrument, 'Instrument'),
                 functionName: 'tradeFor',
                 args: [traderAddress, tradeArgs],
             }),
             encodeFunctionData({
-                abi: getABI(param.instrument.version, 'Instrument'),
+                abi: getABI(param.instrument, 'Instrument'),
                 functionName: 'placeFor',
                 args: [traderAddress, placeArgs],
             }),
@@ -327,12 +327,12 @@ export function encodeCrossLimitOrderTransaction(
 
     return encodeInstrumentMulticall(param.instrument.address, [
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'trade',
             args: [tradeArgs],
         }),
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'place',
             args: [placeArgs],
         }),
@@ -349,7 +349,7 @@ export function encodeFillLimitOrderTransaction(param: FillLimitOrderEncodingPar
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'fill',
             args: [encodeFillParam(fillParam)],
         })
@@ -375,7 +375,7 @@ export function encodeAddLiquidityTransaction(
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'addFor',
             args: [traderAddress, txArgs],
         });
@@ -384,7 +384,7 @@ export function encodeAddLiquidityTransaction(
 
     return toTransactionParam(
         param.instrument.address,
-        encodeFunctionData({ abi: getABI(param.instrument.version, 'Instrument'), functionName: 'add', args: [txArgs] })
+        encodeFunctionData({ abi: getABI(param.instrument, 'Instrument'), functionName: 'add', args: [txArgs] })
     );
 }
 
@@ -408,7 +408,7 @@ export function encodeRemoveLiquidityTransaction(
             throw Errors.encoding('removeFor trader does not match the packed target');
         // removeFor takes no trader argument: the packed param already names the target.
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'removeFor',
             args: [txArgs],
         });
@@ -418,7 +418,7 @@ export function encodeRemoveLiquidityTransaction(
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'remove',
             args: [txArgs],
         })
@@ -429,7 +429,7 @@ export function encodeSettleTransaction(param: SettleEncodingParam): Transaction
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'settle',
             args: [param.expiry, param.targetAddress],
         })

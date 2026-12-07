@@ -1,5 +1,5 @@
 import { encodeFunctionData } from 'viem';
-import type { ContractDeployment } from '../../abis';
+import type { Deployment } from '../../abis';
 import { getABI, CURRENT_GATE_ABI } from '../../abis';
 import { Errors } from '../../types';
 import { encodeDepositParam, encodeWithdrawParam } from '../../utils/encode';
@@ -17,7 +17,7 @@ export { GATE_NATIVE_TOKEN_ADDRESS, isGateNativeToken, normalizeGateTokenAddress
 
 export function encodeDepositTransaction(
     param: DepositEncodingParam,
-    gate: ContractDeployment,
+    gate: Deployment,
     options?: CalldataRoute
 ): TransactionParam {
     const gateAddr = gate.address;
@@ -25,7 +25,8 @@ export function encodeDepositTransaction(
     const depositArg = encodeDepositParam(tokenAddress, param.amount);
 
     if (isDelegated(options)) {
-        if (gate.version === 'legacy') throw new Error('Legacy Gate does not support delegated transfers');
+        if (!getABI(gate, 'Gate').some((entry) => entry.type === 'function' && entry.name === 'depositFor'))
+            throw new Error('Legacy Gate does not support delegated transfers');
         if (isNativeToken) {
             throw Errors.encoding(
                 'Delegated native token deposits are not supported; OneClickRouter.execute is nonpayable'
@@ -50,7 +51,7 @@ export function encodeDepositTransaction(
     }
 
     const calldata = encodeFunctionData({
-        abi: getABI(gate.version, 'Gate'),
+        abi: getABI(gate, 'Gate'),
         functionName: 'deposit',
         args: [depositArg],
     });
@@ -64,7 +65,7 @@ export function encodeDepositTransaction(
 
 export function encodeWithdrawTransaction(
     param: WithdrawEncodingParam,
-    gate: ContractDeployment,
+    gate: Deployment,
     options?: CalldataRoute
 ): TransactionParam {
     const gateAddr = gate.address;
@@ -72,7 +73,8 @@ export function encodeWithdrawTransaction(
     const withdrawArg = encodeWithdrawParam(tokenAddress, param.amount);
 
     if (isDelegated(options)) {
-        if (gate.version === 'legacy') throw new Error('Legacy Gate does not support delegated transfers');
+        if (!getABI(gate, 'Gate').some((entry) => entry.type === 'function' && entry.name === 'withdrawFor'))
+            throw new Error('Legacy Gate does not support delegated transfers');
         const traderAddress = options.traderAddress;
         const withdrawForCalldata = encodeFunctionData({
             abi: CURRENT_GATE_ABI,
@@ -92,7 +94,7 @@ export function encodeWithdrawTransaction(
     }
 
     const calldata = encodeFunctionData({
-        abi: getABI(gate.version, 'Gate'),
+        abi: getABI(gate, 'Gate'),
         functionName: 'withdraw',
         args: [withdrawArg],
     });

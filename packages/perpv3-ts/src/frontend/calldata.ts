@@ -1,4 +1,4 @@
-import type { ContractDeployment } from '../abis';
+import type { Deployment } from '../abis';
 import { encodeDepositTransaction, encodeWithdrawTransaction } from './calldata/account';
 import {
     encodeAddLiquidityTransaction,
@@ -80,11 +80,11 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeSettleTransaction(param);
     }
 
-    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam {
+    encodeDeposit(param: DepositEncodingParam, gate: Deployment, options?: CalldataRoute): TransactionParam {
         return encodeDepositTransaction(param, gate, options);
     }
 
-    encodeWithdraw(param: WithdrawEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam {
+    encodeWithdraw(param: WithdrawEncodingParam, gate: Deployment, options?: CalldataRoute): TransactionParam {
         return encodeWithdrawTransaction(param, gate, options);
     }
 

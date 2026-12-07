@@ -1,7 +1,20 @@
-// Auto-generated from Gate.json.
-// Do not edit manually. Regenerate via scripts when source ABI changes.
+// Compiled from Gate.sol at v3-contracts d8cb92db6.
 
-export const CURRENT_GATE_ABI = [
+export const BASE_GATE_ABI = [
+    {
+        type: 'constructor',
+        stateMutability: 'nonpayable',
+        inputs: [
+            {
+                type: 'address',
+                name: '_weth',
+            },
+            {
+                type: 'address',
+                name: '_config',
+            },
+        ],
+    },
     {
         name: 'BadInstrumentAddress',
         type: 'error',
@@ -62,11 +75,6 @@ export const CURRENT_GATE_ABI = [
     },
     {
         name: 'NoDirectDeposit',
-        type: 'error',
-        inputs: [],
-    },
-    {
-        name: 'NotHandler',
         type: 'error',
         inputs: [],
     },
@@ -161,16 +169,6 @@ export const CURRENT_GATE_ABI = [
             {
                 type: 'uint256',
                 name: 'quantity',
-            },
-        ],
-    },
-    {
-        name: 'Initialized',
-        type: 'event',
-        inputs: [
-            {
-                type: 'uint8',
-                name: 'version',
             },
         ],
     },
@@ -366,22 +364,6 @@ export const CURRENT_GATE_ABI = [
         outputs: [],
     },
     {
-        name: 'depositFor',
-        type: 'function',
-        stateMutability: 'payable',
-        inputs: [
-            {
-                type: 'address',
-                name: 'trader',
-            },
-            {
-                type: 'bytes32',
-                name: 'arg',
-            },
-        ],
-        outputs: [],
-    },
-    {
         name: 'fundFlowOf',
         type: 'function',
         stateMutability: 'view',
@@ -448,17 +430,6 @@ export const CURRENT_GATE_ABI = [
         ],
     },
     {
-        name: 'handler',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [],
-        outputs: [
-            {
-                type: 'address',
-            },
-        ],
-    },
-    {
         name: 'indexOf',
         type: 'function',
         stateMutability: 'view',
@@ -474,13 +445,6 @@ export const CURRENT_GATE_ABI = [
                 name: 'index',
             },
         ],
-    },
-    {
-        name: 'initialize',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [],
-        outputs: [],
     },
     {
         name: 'instrumentInitData',
@@ -760,19 +724,7 @@ export const CURRENT_GATE_ABI = [
         outputs: [],
     },
     {
-        name: 'withdrawFor',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            {
-                type: 'address',
-                name: 'trader',
-            },
-            {
-                type: 'bytes32',
-                name: 'arg',
-            },
-        ],
-        outputs: [],
+        type: 'receive',
+        stateMutability: 'payable',
     },
 ] as const;

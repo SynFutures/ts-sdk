@@ -1,4 +1,4 @@
-import type { ContractDeployment } from '../../abis';
+import type { Deployment } from '../../abis';
 import type { Address, Hex } from 'viem';
 import { Side, UserSetting } from '../../types';
 
@@ -66,7 +66,7 @@ export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: n
 export type CancelOrderCalldataOptions = CalldataRoute & { maxCancelCount?: number };
 
 export interface InstrumentEncodingBaseParam {
-    instrument: ContractDeployment;
+    instrument: Deployment;
     expiry: number;
 }
 
@@ -242,7 +242,7 @@ export interface DepositEncodingParam {
 }
 
 export interface DepositEncoder {
-    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam;
+    encodeDeposit(param: DepositEncodingParam, gate: Deployment, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -254,7 +254,7 @@ export interface WithdrawEncodingParam {
 }
 
 export interface WithdrawEncoder {
-    encodeWithdraw(param: WithdrawEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam;
+    encodeWithdraw(param: WithdrawEncodingParam, gate: Deployment, options?: CalldataRoute): TransactionParam;
 }
 
 export interface ApproveEncodingParam {
