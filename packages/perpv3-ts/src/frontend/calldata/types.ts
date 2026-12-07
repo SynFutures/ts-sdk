@@ -197,11 +197,7 @@ export interface WithdrawEncodingParam {
 }
 
 export interface WithdrawEncoder {
-    encodeWithdraw(
-        param: WithdrawEncodingParam,
-        gate: Deployment,
-        options?: TransactionRoute
-    ): TransactionParam;
+    encodeWithdraw(param: WithdrawEncodingParam, gate: Deployment, options?: TransactionRoute): TransactionParam;
 }
 
 export interface ApproveEncodingParam {

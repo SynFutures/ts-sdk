@@ -84,11 +84,7 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeDepositTransaction(param, gate, options);
     }
 
-    encodeWithdraw(
-        param: WithdrawEncodingParam,
-        gate: Deployment,
-        options?: TransactionRoute
-    ): TransactionParam {
+    encodeWithdraw(param: WithdrawEncodingParam, gate: Deployment, options?: TransactionRoute): TransactionParam {
         return encodeWithdrawTransaction(param, gate, options);
     }
 
