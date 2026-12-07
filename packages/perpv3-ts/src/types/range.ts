@@ -11,11 +11,15 @@ import {
     tickToSqrtX96,
     wmul,
     wmulDown,
+    wmulInt,
     wmulUp,
 } from '../math';
 import { Errors, ErrorCode } from './error';
 import { Position } from './position';
-import type { Amm } from './contract';
+import { PERP_EXPIRY, type Amm } from './contract';
+
+export const TICK_DELTA_MAX = 16096;
+export const MAX_ORDER_OR_RANGE = 30;
 
 export class Range {
     public readonly liquidity: bigint; // uint128
@@ -79,16 +83,17 @@ export class Range {
             removeDeltaQuote = this.deltaQuote(sqrtLowerPX96, sqrtUpperPX96);
         }
 
-        const earnedByBase = wmul(removeDeltaBase - entryDeltaBase, fair);
+        const size = removeDeltaBase - entryDeltaBase;
+        const earnedByBase = wmulInt(size, fair);
         const earnedByQuote = removeDeltaQuote - entryDeltaQuote;
         const pnl = earnedByBase + earnedByQuote;
         const fee = wmulDown(amm.feeIndex - this.entryFeeIndex, this.liquidity);
-        const size = removeDeltaBase - entryDeltaBase;
 
-        const balance = this.balance + fee + pnl - 1n;
+        const balance = fee + this.balance + pnl;
         const entryNotional = wmul(fair, abs(size));
         const entrySocialLossIndex = size > ZERO ? amm.longSocialLossIndex : amm.shortSocialLossIndex;
-        const entryFundingIndex = size > ZERO ? amm.longFundingIndex : amm.shortFundingIndex;
+        const entryFundingIndex =
+            amm.expiry === PERP_EXPIRY ? (size > ZERO ? amm.longFundingIndex : amm.shortFundingIndex) : ZERO;
 
         return new Position(balance, size, entryNotional, entrySocialLossIndex, entryFundingIndex);
     }
@@ -170,13 +175,58 @@ export class Range {
     }
 
     /**
-     * Calculate margin required from liquidity
+     * Calculate minimum margin required to achieve at least `liquidity` across BOTH `tickLower` and `tickUpper`
+     * IMR constraints (`LibRange.entryDelta`), rounded up to whole quote-token atoms (`LibAccount.pullMargin`)
+     * and verified through forward `calcEntryDelta`.
      */
-    calcMarginFromLiquidity(sqrtEntryPX96: bigint, liquidity: bigint, initialMarginRatio: number): bigint {
+    calcMarginFromLiquidity(
+        sqrtEntryPX96: bigint,
+        liquidity: bigint,
+        initialMarginRatio: number,
+        quoteDecimals: number = 18
+    ): bigint {
+        if (liquidity <= ZERO) {
+            return ZERO;
+        }
+        const sqrtLowerPX96 = tickToSqrtX96(this.tickLower);
         const sqrtUpperPX96 = tickToSqrtX96(this.tickUpper);
-        const denominator = wmulUp(sqrtUpperPX96, ratioToWad(10_000 + initialMarginRatio)) - sqrtEntryPX96;
-        const temp = (liquidity * denominator) / Q96;
-        return (temp * (sqrtUpperPX96 - sqrtEntryPX96)) / sqrtEntryPX96;
+        if (sqrtEntryPX96 <= sqrtLowerPX96 || sqrtEntryPX96 >= sqrtUpperPX96) {
+            throw Errors.validation(
+                'sqrtEntryPX96 must lie strictly between tickLower and tickUpper sqrt prices',
+                ErrorCode.INVALID_TICK,
+                {
+                    tickLower: this.tickLower,
+                    tickUpper: this.tickUpper,
+                    sqrtEntryPX96: sqrtEntryPX96.toString(),
+                }
+            );
+        }
+
+        const imrWad = ratioToWad(initialMarginRatio);
+
+        // Inverse of getLiquidityFromMarginByUpper:
+        // res = floor(M * sqrtEntry / d1Upper), L_upper = floor(res * Q96 / d2Upper) >= liquidity
+        const d1Upper = sqrtUpperPX96 - sqrtEntryPX96;
+        const d2Upper = d1Upper + wmulUp(sqrtUpperPX96, imrWad);
+        const resUpper = mulDivRoundingUp(liquidity, d2Upper, Q96);
+        const marginUpper = mulDivRoundingUp(resUpper, d1Upper, sqrtEntryPX96);
+
+        // Inverse of getLiquidityFromMarginByLower:
+        // res = floor(M * sqrtEntry / d1Lower), L_lower = floor(res * Q96 / d2Lower) >= liquidity
+        const d1Lower = sqrtEntryPX96 - sqrtLowerPX96;
+        const d2Lower = d1Lower + wmulUp(sqrtLowerPX96, imrWad);
+        const resLower = mulDivRoundingUp(liquidity, d2Lower, Q96);
+        const marginLower = mulDivRoundingUp(resLower, d1Lower, sqrtEntryPX96);
+
+        const rawMargin = marginLower > marginUpper ? marginLower : marginUpper;
+        const scaler = quoteDecimals >= 18 ? ONE : 10n ** BigInt(18 - quoteDecimals);
+        let roundedMargin = ((rawMargin + scaler - ONE) / scaler) * scaler;
+
+        // Guarantee forward `calcEntryDelta` after quote-decimal rounding meets or exceeds target liquidity
+        while (this.calcEntryDelta(sqrtEntryPX96, roundedMargin, initialMarginRatio).liquidity < liquidity) {
+            roundedMargin += scaler;
+        }
+        return roundedMargin;
     }
 
     /**
@@ -269,9 +319,16 @@ export class Range {
      *
      * @param liquidity - The liquidity amount to calculate margin requirement for
      */
-    static minMargin(tickLower: number, tickUpper: number, sqrtPX96: bigint, liquidity: bigint, imr: number): bigint {
+    static minMargin(
+        tickLower: number,
+        tickUpper: number,
+        sqrtPX96: bigint,
+        liquidity: bigint,
+        imr: number,
+        quoteDecimals: number = 18
+    ): bigint {
         const tempRange = new Range(0n, 0n, 0n, sqrtPX96, tickLower, tickUpper);
-        return tempRange.calcMarginFromLiquidity(sqrtPX96, liquidity, imr);
+        return tempRange.calcMarginFromLiquidity(sqrtPX96, liquidity, imr, quoteDecimals);
     }
 
     /**

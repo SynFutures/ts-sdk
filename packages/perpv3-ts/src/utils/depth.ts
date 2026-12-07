@@ -117,6 +117,20 @@ export function buildDepthLevels(
         tick = right ? tick + 1 : tick - 1;
     }
 
+    const endTick = right ? currTick + tickDelta : currTick - tickDelta;
+    const endPage = calcPage(currTick, endTick, pageAdjustmentDelta, size, right);
+    if (endPage < length) {
+        const endPX96 = tickToSqrtX96(endTick);
+        const remainingBase = calcDeltaBase(currentPX96, endPX96, currentLiquidity, !right);
+        const left = tick2Pearl.get(endTick)?.left ?? ZERO;
+        const restingBase = (right && left < ZERO) || (!right && left > ZERO) ? absBigInt(left) : ZERO;
+        const quantity = (page2BaseQuantity.get(endPage) ?? ZERO) + remainingBase + restingBase;
+        if (quantity > ZERO) {
+            page2BaseQuantity.set(endPage, quantity);
+            lastPageTick.set(endPage, endTick);
+        }
+    }
+
     for (const [page, baseQuantity] of page2BaseQuantity) {
         const tick = lastPageTick.get(page);
         if (tick !== undefined) ret.push({ tick, price: tickToWad(tick), baseQuantity });

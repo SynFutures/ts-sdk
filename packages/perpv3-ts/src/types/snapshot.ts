@@ -12,7 +12,7 @@ import {
     wadToTick,
     wadToSqrtX96,
 } from '../math';
-import { ZERO, MIN_TICK, MAX_TICK, MAX_UINT_16, ONE_RATIO, Q96, WAD } from '../constants';
+import { ZERO, MIN_TICK, MAX_TICK, MAX_UINT_16, MAX_UINT_24, ONE_RATIO, Q96, WAD } from '../constants';
 import { Errors, ErrorCode } from './error';
 import { Order } from './order';
 import {
@@ -104,6 +104,17 @@ function calcDeviationRatioWad(priceA: bigint, priceB: bigint): bigint {
     return wdivUp(maxPrice - minPrice, minPrice);
 }
 
+// A second RPC read can see a different state at the same height. Only the snapshot
+// returned by the joint Observer read owns its nonces. Derived snapshots have no entry.
+const observedPearlNonces = new WeakMap<PairSnapshot, ReadonlyMap<number, number>>();
+
+/** Internal constructor for RPC data decoded from one EVM call. */
+export function createObservedSnapshot(input: SnapshotInput, pearlNonces?: ReadonlyMap<number, number>): PairSnapshot {
+    const snapshot = new PairSnapshot(input);
+    if (pearlNonces) observedPearlNonces.set(snapshot, new Map(pearlNonces));
+    return snapshot;
+}
+
 export class PairSnapshot {
     public readonly instrumentAddress: Address;
     public readonly expiry: number;
@@ -139,6 +150,14 @@ export class PairSnapshot {
             options.spacing.range
         );
         this.quotation = options.quotation;
+    }
+
+    /** Returns the nonce at an aligned tick when it was observed alongside this portfolio. */
+    getPearlNonce(tick: number): number | undefined {
+        const nonce = observedPearlNonces.get(this)?.get(tick);
+        return nonce !== undefined && Number.isInteger(nonce) && nonce >= 0 && nonce <= Number(MAX_UINT_24)
+            ? nonce
+            : undefined;
     }
 
     requireQuoteState(): QuoteState {

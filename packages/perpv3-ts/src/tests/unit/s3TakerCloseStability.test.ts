@@ -357,7 +357,7 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
             partialQuote,
             new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 5n * WAD })
         );
-        expect(retargetLowLevParam.amount).toBe(-3_800_000_000_000_000_004n);
+        expect(retargetLowLevParam.amount).toBe((6n * WAD) / 5n - 5n * WAD);
     });
 
     it('pulls rounded MMR shortfall on underwater partial close in reduceOnly mode and allows closing after IMR raise', () => {

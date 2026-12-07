@@ -211,18 +211,43 @@ export function mulDivNearest(x: bigint, y: bigint, denominator: bigint): bigint
 // Price and Tick Conversions
 // ============================================================================
 
+export const MAX_PRICE_WAD = BigInt('18446050711097703529776342895654370894');
+export const MIN_PRICE_WAD = 9861n;
+
 export function ratioToWad(ratio: bigint | number | string): bigint {
     return BigInt(ratio) * 10n ** 14n;
 }
 
+/**
+ * Contract-exact Q64.96 sqrt price to WAD conversion, matching `LibMath.sqrtX96ToWad`.
+ */
 export function sqrtX96ToWad(sqrtPX96: bigint): bigint {
     const px96 = mulDiv(sqrtPX96, sqrtPX96, Q96);
-    return mulDiv(px96, WAD, Q96) + 1n;
+    return mulDiv(px96, WAD, Q96);
 }
 
+/**
+ * Contract-exact WAD price to Q64.96 sqrt price conversion, matching `LibMath.wadToSqrtX96`.
+ */
 export function wadToSqrtX96(price: bigint): bigint {
-    const x96 = (price * Q96) / WAD;
-    return sqrt(x96 * Q96);
+    if (price < ZERO || price > MAX_PRICE_WAD) {
+        throw Errors.calculation('PRICE_WAD', ErrorCode.CALCULATION_FAILED, { price: price.toString() });
+    }
+    return sqrt(mulDiv(price, Q96 * Q96, WAD));
+}
+
+/**
+ * Adds 1 WAD wei if the inverse conversion would otherwise fall below the input sqrt price.
+ * At `MAX_SQRT_RATIO` (`MAX_TICK`, 443636), the display price is capped at `MAX_PRICE_WAD`
+ * because adding 1 wei would exceed the contract bound in `wadToSqrtX96`.
+ * `wadToTick(MAX_PRICE_WAD)` returns `MAX_TICK - 1`.
+ */
+export function sqrtX96ToDisplayWad(sqrtPX96: bigint): bigint {
+    const wad = sqrtX96ToWad(sqrtPX96);
+    if (wad < MAX_PRICE_WAD && wadToSqrtX96(wad) < sqrtPX96) {
+        return wad + ONE;
+    }
+    return wad;
 }
 
 export function tickToSqrtX96(tick: number): bigint {
@@ -269,7 +294,7 @@ export function tickToSqrtX96(tick: number): bigint {
 }
 
 export function sqrtX96ToTick(sqrtRatioX96: bigint): number {
-    if (sqrtRatioX96 < MIN_SQRT_RATIO || sqrtRatioX96 >= MAX_SQRT_RATIO) {
+    if (sqrtRatioX96 < MIN_SQRT_RATIO || sqrtRatioX96 > MAX_SQRT_RATIO) {
         throw Errors.calculation('SQRT_RATIO', ErrorCode.CALCULATION_FAILED, { sqrtRatioX96: sqrtRatioX96.toString() });
     }
 
@@ -316,6 +341,14 @@ export function sqrtX96ToTick(sqrtRatioX96: bigint): number {
 
 export function tickToWad(tick: number): bigint {
     return sqrtX96ToWad(tickToSqrtX96(tick));
+}
+
+/**
+ * Returns a WAD price that round-trips through `wadToTick` for ticks below `MAX_TICK`.
+ * For `MAX_TICK` (443636), returns `MAX_PRICE_WAD`, which maps to `MAX_TICK - 1`.
+ */
+export function tickToDisplayWad(tick: number): bigint {
+    return sqrtX96ToDisplayWad(tickToSqrtX96(tick));
 }
 
 export function wadToTick(priceWad: bigint): number {

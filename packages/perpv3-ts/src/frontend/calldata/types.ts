@@ -1,6 +1,7 @@
 import type { Deployment } from '../../abis';
 import type { Address, Hex } from 'viem';
 import { Side, UserSetting } from '../../types';
+import type { EncodeBatchPlaceParam } from '../../utils/encode';
 
 export {
     GATE_NATIVE_TOKEN_ADDRESS,
@@ -147,11 +148,13 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
     referralCode?: string;
 }
 
+/** A simulation supplies the exact signed size, price levels, ratios and snapshot deadline. */
+export type BatchPlaceEncodingInput =
+    | BatchPlaceScaledLimitOrderEncodingParam
+    | { instrument: InstrumentEncodingBaseParam['instrument']; batchPlaceParam: EncodeBatchPlaceParam };
+
 export interface BatchPlaceScaledLimitOrderEncoder {
-    encodeBatchPlaceScaledLimitOrder(
-        param: BatchPlaceScaledLimitOrderEncodingParam,
-        options?: CalldataRoute
-    ): TransactionParam;
+    encodeBatchPlaceScaledLimitOrder(param: BatchPlaceEncodingInput, options?: CalldataRoute): TransactionParam;
 }
 
 /**

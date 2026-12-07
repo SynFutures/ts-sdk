@@ -28,8 +28,10 @@ import {
     RATIO_SCALER,
     WAD,
 } from '../constants';
+import { tickToDisplayWad } from '../math';
 import { Errors, ErrorCode } from './error';
 import { Condition, Side, sideSign, type QuoteParam, type Setting } from './contract';
+import { TICK_DELTA_MAX } from './range';
 
 const STABILITY_PARAM_SCALER = 10n ** 16n;
 
@@ -444,7 +446,7 @@ export class InstrumentSetting {
         const floorTick = wadToTick(price);
         const exactOrFloorTick = floorTick < MAX_TICK && tickToWad(floorTick + 1) <= price ? floorTick + 1 : floorTick;
         const alignedTick = this.alignOrderTick(exactOrFloorTick);
-        const alignedPrice = tickToWad(alignedTick);
+        const alignedPrice = tickToDisplayWad(alignedTick);
         return { alignedTick, alignedPrice };
     }
 
@@ -453,7 +455,7 @@ export class InstrumentSetting {
      */
     alignLimitOrderTargetTick(tick: number): { alignedTick: number; alignedPrice: bigint } {
         const alignedTick = this.alignOrderTick(tick);
-        const alignedPrice = tickToWad(alignedTick);
+        const alignedPrice = tickToDisplayWad(alignedTick);
         return { alignedTick, alignedPrice };
     }
 
@@ -633,41 +635,55 @@ export class InstrumentSetting {
     }
 
     /**
+     * Resolve contract calldata deltas (`tickDeltaLower`, `tickDeltaUpper`) for `Liquidity.add`,
+     * verifying both `[minTickDelta, TICK_DELTA_MAX]` bounds and outward alignment back to `[lowerTick, upperTick]`.
+     */
+    resolveAddRangeTickDeltas(
+        tickLower: number,
+        tickUpper: number,
+        ammTick: number
+    ): { lowerTick: number; upperTick: number; tickDeltaLower: number; tickDeltaUpper: number } | null {
+        if (!Number.isInteger(tickLower) || !Number.isInteger(tickUpper) || tickLower >= tickUpper) {
+            return null;
+        }
+        const lowerTick = this.alignRangeTickLower(tickLower);
+        const upperTick = this.alignRangeTickUpper(tickUpper);
+        if (lowerTick < MIN_TICK || upperTick > MAX_TICK) {
+            return null;
+        }
+        if (lowerTick >= ammTick || upperTick <= ammTick) {
+            return null;
+        }
+
+        // Liquidity.add floors the lower tick and ceils the upper tick after validating calldata deltas.
+        // Each aligned distance is the largest delta that can reach its edge, so a smaller cap can still round to it.
+        const tickDeltaLower = Math.min(ammTick - lowerTick, TICK_DELTA_MAX);
+        const tickDeltaUpper = Math.min(upperTick - ammTick, TICK_DELTA_MAX);
+        const effectiveTickDeltaLower = tickDeltaLower === 0 ? tickDeltaUpper : tickDeltaLower;
+        if (
+            effectiveTickDeltaLower < this.minTickDelta ||
+            tickDeltaUpper < this.minTickDelta ||
+            this.alignRangeTickLower(ammTick - effectiveTickDeltaLower) !== lowerTick ||
+            this.alignRangeTickUpper(ammTick + tickDeltaUpper) !== upperTick
+        ) {
+            return null;
+        }
+
+        return { lowerTick, upperTick, tickDeltaLower, tickDeltaUpper };
+    }
+
+    /**
      * Validate a tick pair for a liquidity range.
      */
     isRangeTickPairValid(tickLower: number, tickUpper: number, ammTick: number): boolean {
-        // Check tickLower < tickUpper
-        if (tickLower >= tickUpper) {
+        if (
+            !Number.isInteger(tickLower) ||
+            !Number.isInteger(tickUpper) ||
+            tickLower % this.rangeSpacing !== 0 ||
+            tickUpper % this.rangeSpacing !== 0
+        ) {
             return false;
         }
-
-        // Check both ticks are multiples of rangeSpacing
-        if (tickLower % this.rangeSpacing !== 0 || tickUpper % this.rangeSpacing !== 0) {
-            return false;
-        }
-
-        // Check bounds
-        if (tickLower < MIN_TICK || tickUpper > MAX_TICK) {
-            return false;
-        }
-
-        // Check tickLower and tickUpper are on different sides of ammTick
-        if (tickLower >= ammTick || tickUpper <= ammTick) {
-            return false;
-        }
-
-        // Check IMR restriction: tickDeltaLower = ammTick - tickLower >= minTickDelta
-        const tickDeltaLower = ammTick - tickLower;
-        if (tickDeltaLower < this.minTickDelta) {
-            return false;
-        }
-
-        // Check IMR restriction: tickDeltaUpper = tickUpper - ammTick >= minTickDelta
-        const tickDeltaUpper = tickUpper - ammTick;
-        if (tickDeltaUpper < this.minTickDelta) {
-            return false;
-        }
-
-        return true;
+        return this.resolveAddRangeTickDeltas(tickLower, tickUpper, ammTick) !== null;
     }
 }

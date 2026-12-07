@@ -2,8 +2,9 @@ import { decodeFunctionData, encodeEventTopics, encodeFunctionData, toEventSelec
 import type { Address } from 'viem';
 import type { TypedWriteRequest } from '@synfutures/viem-kit';
 import { encodeDepositParam } from '@synfutures/perpv3-ts/utils';
-import { getPerpInfo, PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
-import type { PerpInfo, ResolvedPerpInfo } from '@synfutures/perpv3-ts';
+import { getPerpInfo, Order, PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
+import type { PerpInfo, ResolvedPerpInfo, ScaledOrderDetail } from '@synfutures/perpv3-ts';
+import type { PlaceSimulation } from '@synfutures/perpv3-ts/actions';
 import {
     PairSnapshot as TypesPairSnapshot,
     UserSetting as TypesUserSetting,
@@ -90,6 +91,15 @@ export function rejectedEventNames() {
     encodeEventTopics({ abi: LEGACY_INSTRUMENT_EVENTS_ABI, eventName: 'UnknownEvent' });
     // @ts-expect-error Unknown event names must be rejected on the Base fragment.
     encodeEventTopics({ abi: BASE_INSTRUMENT_EVENTS_ABI, eventName: 'UnknownEvent' });
+}
+
+export function scaledOrderKey(detail: ScaledOrderDetail): number | undefined {
+    const { tick, nonce } = detail.simulation.order;
+    // @ts-expect-error A scaled preview may have no observed nonce.
+    void (nonce satisfies number);
+    // @ts-expect-error A scaled preview requires a nonce check before use as a single-order simulation.
+    void (detail.simulation satisfies PlaceSimulation);
+    return nonce === undefined ? undefined : Order.packKey(tick, nonce);
 }
 
 const payload = encodeDepositParam(GATE_NATIVE_TOKEN_ADDRESS, 1n);

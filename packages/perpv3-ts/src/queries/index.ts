@@ -14,7 +14,7 @@ import {
     type FetchOrderBookOptions,
 } from './rpc';
 import { isApiConfig } from './config';
-import type { ApiConfig, ReadOptions, RpcConfig } from './config';
+import type { ApiConfig, ReadOptions, RpcConfig, SnapshotReadOptions } from './config';
 
 // ============================================================================
 // Unified Data Fetching Functions
@@ -44,9 +44,10 @@ export async function fetchOnchainContext(
     config: ApiConfig | RpcConfig,
     traderAddress?: Address,
     signedSize?: bigint,
-    options?: ReadOptions
+    options?: SnapshotReadOptions
 ): Promise<PairSnapshot> {
     if (isApiConfig(config)) {
+        if (options?.pearlTicks?.length) throw Errors.apiRequestFailed('Reading snapshot pearl nonces requires RPC');
         assertApiReadOptions(options);
         return fetchOnchainContextFromApi(instrumentAddress, expiry, config, traderAddress, signedSize);
     }
@@ -148,5 +149,5 @@ export async function fetchOrderBook(
 
 // Re-export types
 export type { FetchOrderBookOptions } from './rpc';
-export type { ApiConfig, RpcConfig, ReadOptions, BlockTag } from './config';
+export type { ApiConfig, RpcConfig, ReadOptions, SnapshotReadOptions, BlockTag } from './config';
 export { isApiConfig, isRpcConfig } from './config';

@@ -19,7 +19,8 @@ import {
     type QuoteState,
     type SettingWithStability,
 } from '../types';
-import type { ReadOptions, RpcConfig } from './config';
+import type { ReadOptions, RpcConfig, SnapshotReadOptions } from './config';
+import { createObservedSnapshot } from '../types/snapshot';
 
 const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
 const QUERY_SETTING_ABI = parseAbi(['function querySetting(uint256[]) view returns (uint256[])']);
@@ -48,36 +49,46 @@ export async function fetchOnchainContext(
     config: RpcConfig,
     traderAddress?: Address,
     signedSize?: bigint,
-    options?: ReadOptions
+    options?: SnapshotReadOptions
 ): Promise<PairSnapshot> {
     const { blockNumber, blockTag } = options ?? {};
     const client = rpcClient(config);
-    const observerAbi = currentObserverAbi(config);
+    const observer = { address: config.observer.address, abi: currentObserverAbi(config) } as const;
+    const contextCall = {
+        ...observer,
+        functionName: 'fetchOnChainContext',
+        args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
+    } as const;
+    const ticks = [...new Set(options?.pearlTicks)];
+    const pearlCall = { ...observer, functionName: 'getPearls', args: [instrumentAddress, expiry, ticks] } as const;
+    let pearls: readonly { nonce: number }[] | undefined;
 
     let ctx: OnchainContext;
     let setting: SettingWithStability;
     if (blockTag === 'pending' && config.chainId === 8453 && typeof client.multicall === 'function') {
         const multicallAddress = client.chain?.contracts?.multicall3?.address;
-        const [contextResult, settingResult] = await client.multicall({
+        const request = {
             ...(multicallAddress ? { multicallAddress } : { deployless: true }),
             allowFailure: true,
             batchSize: 0,
-            blockTag: 'pending',
-            contracts: [
-                {
-                    address: config.observer.address,
-                    abi: observerAbi,
-                    functionName: 'fetchOnChainContext',
-                    args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
-                },
-                {
-                    address: instrumentAddress,
-                    abi: QUERY_SETTING_ABI,
-                    functionName: 'querySetting',
-                    args: [[5n]],
-                },
-            ],
-        });
+            blockTag,
+        } as const;
+        const baseCalls = [
+            contextCall,
+            {
+                address: instrumentAddress,
+                abi: QUERY_SETTING_ABI,
+                functionName: 'querySetting',
+                args: [[5n]],
+            },
+        ] as const;
+        const [contextResult, settingResult, pearlResult] = ticks.length
+            ? await client.multicall({ ...request, contracts: [...baseCalls, pearlCall] })
+            : await client.multicall({ ...request, contracts: baseCalls });
+        if (pearlResult) {
+            if (pearlResult.status === 'failure') throw pearlResult.error;
+            pearls = pearlResult.result;
+        }
         if (contextResult.status === 'failure') {
             throw contextResult.error;
         }
@@ -95,16 +106,20 @@ export async function fetchOnchainContext(
             };
         }
     } else {
-        const rawContext = await client.readContract({
-            address: config.observer.address,
-            abi: observerAbi,
-            functionName: 'fetchOnChainContext',
-            args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
-            blockNumber,
-            blockTag,
-        });
-
-        ctx = rawContext as OnchainContext;
+        if (ticks.length) {
+            const [rawContext, currentPearls] = await client.multicall({
+                contracts: [contextCall, pearlCall],
+                allowFailure: false,
+                batchSize: 0,
+                deployless: !client.chain?.contracts?.multicall3,
+                blockNumber,
+                blockTag,
+            });
+            ctx = rawContext as OnchainContext;
+            pearls = currentPearls;
+        } else {
+            ctx = (await client.readContract({ ...contextCall, blockNumber, blockTag })) as OnchainContext;
+        }
         setting = ctx.setting;
         if (
             setting.param.stabilityFeeRatioParam === undefined &&
@@ -210,18 +225,23 @@ export async function fetchOnchainContext(
         feeder1UpdatedAt: ctx.priceData.feeder1UpdatedAt,
     };
 
-    return new PairSnapshot({
-        setting,
-        condition: ctx.condition,
-        amm: ctx.amm,
-        priceData,
-        spacing: ctx.spacing,
-        blockInfo: ctx.blockInfo,
-        portfolio,
-        quotation: signedSize !== undefined ? ctx.quotation : undefined,
-        quoteState: includePortfolio ? quoteState : null,
-        isPendingBlock: blockTag === 'pending',
-    });
+    if (pearls && pearls.length !== ticks.length) throw new Error('Observer returned an unexpected number of pearls');
+    const pearlNonces = pearls && new Map(pearls.map((pearl, i) => [ticks[i], pearl.nonce]));
+    return createObservedSnapshot(
+        {
+            setting,
+            condition: ctx.condition,
+            amm: ctx.amm,
+            priceData,
+            spacing: ctx.spacing,
+            blockInfo: ctx.blockInfo,
+            portfolio,
+            quotation: signedSize !== undefined ? ctx.quotation : undefined,
+            quoteState: includePortfolio ? quoteState : null,
+            isPendingBlock: blockTag === 'pending',
+        },
+        pearlNonces
+    );
 }
 
 export async function inquireByTick(

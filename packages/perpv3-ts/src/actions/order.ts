@@ -86,6 +86,6 @@ export class PlaceInput {
  * - `margin`: `placeParam.amount` or `simulation.order.balance`
  * - `tradeValue`: `simulation.order.value`
  */
-export interface PlaceSimulation {
-    order: Order;
+export interface PlaceSimulation<Nonce extends number | undefined = number> {
+    order: Order<Nonce>;
 }
