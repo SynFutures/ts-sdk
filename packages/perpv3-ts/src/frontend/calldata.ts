@@ -19,7 +19,7 @@ import type {
     AdjustMarginEncodingParam,
     SignedPermit,
     ApproveEncodingParam,
-    BatchPlaceScaledLimitOrderEncodingParam,
+    BatchPlaceEncodingInput,
     CancelOrderEncodingOptions,
     CancelOrderEncodingParam,
     CrossLimitOrderEncodingParam,
@@ -53,10 +53,7 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeAdjustMarginTransaction(param, options);
     }
 
-    encodeBatchPlaceScaledLimitOrder(
-        param: BatchPlaceScaledLimitOrderEncodingParam,
-        options?: TransactionRoute
-    ): TransactionParam {
+    encodeBatchPlaceScaledLimitOrder(param: BatchPlaceEncodingInput, options?: TransactionRoute): TransactionParam {
         return encodeBatchPlaceScaledLimitOrderTransaction(param, options);
     }
 

@@ -1,6 +1,6 @@
 import type { ContractDeployment } from '../../abis';
 import type { Address, Hex } from 'viem';
-import { Side, UserSetting } from '../../types';
+import { Side, UserSetting, type BatchPlaceParam } from '../../types';
 
 /**
  * Transaction parameters returned by all encoding methods
@@ -98,11 +98,13 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
     userSetting: UserSetting;
 }
 
+/** A simulation supplies the exact signed size, price levels, ratios and snapshot deadline. */
+export type BatchPlaceEncodingInput =
+    | BatchPlaceScaledLimitOrderEncodingParam
+    | { instrument: InstrumentEncodingBaseParam['instrument']; batchPlaceParam: BatchPlaceParam };
+
 export interface BatchPlaceScaledLimitOrderEncoder {
-    encodeBatchPlaceScaledLimitOrder(
-        param: BatchPlaceScaledLimitOrderEncodingParam,
-        options?: TransactionRoute
-    ): TransactionParam;
+    encodeBatchPlaceScaledLimitOrder(param: BatchPlaceEncodingInput, options?: TransactionRoute): TransactionParam;
 }
 
 /**

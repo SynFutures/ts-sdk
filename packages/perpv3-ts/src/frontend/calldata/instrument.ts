@@ -7,7 +7,6 @@ import {
     Side,
     type AddParam,
     type AdjustParam,
-    type BatchPlaceParam,
     type FillParam,
     type PlaceParam,
     type RemoveParam,
@@ -28,7 +27,7 @@ import type {
     TransactionRoute,
     AddLiquidityEncodingParam,
     AdjustMarginEncodingParam,
-    BatchPlaceScaledLimitOrderEncodingParam,
+    BatchPlaceEncodingInput,
     CancelOrderEncodingOptions,
     CancelOrderEncodingParam,
     CrossLimitOrderEncodingParam,
@@ -266,28 +265,21 @@ export function encodeAdjustMarginTransaction(
 }
 
 export function encodeBatchPlaceScaledLimitOrderTransaction(
-    param: BatchPlaceScaledLimitOrderEncodingParam,
+    param: BatchPlaceEncodingInput,
     options?: TransactionRoute
 ): TransactionParam {
-    const sideSign = param.side === Side.LONG ? 1n : -1n;
-    const signedTotalSize = param.baseQuantity * sideSign;
-    const deadline = param.userSetting.getDeadline();
-    const batchPlaceParam: BatchPlaceParam = {
-        expiry: param.expiry,
-        size: signedTotalSize,
-        leverage: param.leverage,
-        ticks: param.ticks,
-        ratios: param.ratios,
-        deadline,
-    };
-    const txArgs = encodeBatchPlaceParam({
-        expiry: batchPlaceParam.expiry,
-        size: batchPlaceParam.size,
-        leverage: batchPlaceParam.leverage,
-        ticks: batchPlaceParam.ticks,
-        ratios: batchPlaceParam.ratios,
-        deadline: batchPlaceParam.deadline,
-    });
+    const txArgs = encodeBatchPlaceParam(
+        'batchPlaceParam' in param
+            ? param.batchPlaceParam
+            : {
+                  expiry: param.expiry,
+                  size: param.side === Side.LONG ? param.baseQuantity : -param.baseQuantity,
+                  leverage: param.leverage,
+                  ticks: param.ticks,
+                  ratios: param.ratios,
+                  deadline: param.userSetting.getDeadline(),
+              }
+    );
 
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;

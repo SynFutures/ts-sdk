@@ -1,4 +1,7 @@
-import { zeroAddress, type Address } from 'viem';
+import { encodeFunctionData, zeroAddress, type Address } from 'viem';
+import { CURRENT_INSTRUMENT_ABI } from '../../abis';
+import { contractCallEncoder } from '../../frontend/calldata';
+import { encodeBatchPlaceParam } from '../../utils/encode';
 import { AddInput, RemoveInput } from '../../actions/range';
 import { BatchOrderSizeDistribution, ScaledLimitOrderInput } from '../../actions/scaledLimitOrder';
 import { buildDepthLevels } from '../../utils/depth';
@@ -581,6 +584,26 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
             size: baseQuantity,
             leverage: 5n * WAD,
             deadline: 1_700_000_600,
+        });
+
+        const instrument = { address: INSTRUMENT, version: 'current' } as const;
+        const preview = { instrument, batchPlaceParam: sim.batchPlaceParam };
+        const packed = encodeBatchPlaceParam(sim.batchPlaceParam);
+        expect(contractCallEncoder.encodeBatchPlaceScaledLimitOrder(preview)).toEqual({
+            to: INSTRUMENT,
+            value: 0n,
+            data: encodeFunctionData({ abi: CURRENT_INSTRUMENT_ABI, functionName: 'batchPlace', args: [packed] }),
+        });
+        expect(
+            contractCallEncoder.encodeBatchPlaceScaledLimitOrder(preview, { route: 'for', traderAddress: TRADER })
+        ).toEqual({
+            to: INSTRUMENT,
+            value: 0n,
+            data: encodeFunctionData({
+                abi: CURRENT_INSTRUMENT_ABI,
+                functionName: 'batchPlaceFor',
+                args: [TRADER, packed],
+            }),
         });
 
         const expectedSize2 = wmulInt(baseQuantity, ratioToWad(3334));
