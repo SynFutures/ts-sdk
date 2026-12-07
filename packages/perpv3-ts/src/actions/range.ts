@@ -1,5 +1,7 @@
 import type { Address } from 'viem';
 import { MAX_TICK, MIN_TICK, ZERO } from '../constants';
+
+const MAX_UINT_96 = (1n << 96n) - 1n;
 import {
     Errors,
     ErrorCode,
@@ -120,24 +122,16 @@ export class AddInput {
             });
         }
 
-        // Liquidity.add floors the lower tick and ceils the upper tick after validating calldata deltas.
-        // Each aligned distance is the largest delta that can reach its edge, so a smaller cap can still round to it.
         const { minTickDelta } = instrumentSetting;
-        const tickDeltaLower = Math.min(ammTick - lowerTick, TICK_DELTA_MAX);
-        const tickDeltaUpper = Math.min(upperTick - ammTick, TICK_DELTA_MAX);
-        const effectiveTickDeltaLower = tickDeltaLower === 0 ? tickDeltaUpper : tickDeltaLower;
-        if (
-            effectiveTickDeltaLower < minTickDelta ||
-            tickDeltaUpper < minTickDelta ||
-            instrumentSetting.alignRangeTickLower(ammTick - effectiveTickDeltaLower) !== lowerTick ||
-            instrumentSetting.alignRangeTickUpper(ammTick + tickDeltaUpper) !== upperTick
-        ) {
+        const resolved = instrumentSetting.resolveAddRangeTickDeltas(this.tickLower, this.tickUpper, ammTick);
+        if (!resolved) {
             throw Errors.validation(
                 `AddInvalidTickDelta: no tick deltas in [${minTickDelta}, ${TICK_DELTA_MAX}] align to [${lowerTick}, ${upperTick}]`,
                 ErrorCode.INVALID_TICK,
                 { ammTick, lowerTick, upperTick, minTickDelta, maxTickDelta: TICK_DELTA_MAX }
             );
         }
+        const { tickDeltaLower, tickDeltaUpper } = resolved;
 
         // LibAccount.addRange: check RangeOccupied & RangeFull (30)
         const rangeKey = Range.packKey(lowerTick, upperTick);
@@ -160,8 +154,13 @@ export class AddInput {
             );
         }
 
-        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + AddTrivial check
+        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + uint96 encode bound + AddTrivial check
         const roundedAmount = roundUpMarginPull(this.marginAmount, instrumentSetting.quoteDecimals);
+        if (roundedAmount > MAX_UINT_96) {
+            throw Errors.validation('Add margin amount exceeds uint96', ErrorCode.OVERFLOW, {
+                amount: roundedAmount.toString(),
+            });
+        }
         const imr = instrumentSetting.imr;
         const tempRange = new Range(0n, 0n, 0n, ammForAdd.sqrtPX96, lowerTick, upperTick);
         const { liquidity } = tempRange.calcEntryDelta(ammForAdd.sqrtPX96, roundedAmount, imr);
@@ -302,18 +301,21 @@ export class RemoveInput {
 
         const removedPosition = rangeWithTicks.toPosition(updatedAmm);
         const existingPosition = realizePosition(updatedAmm, Position.ensureInstance(portfolio.position));
-        const postPosition = Position.combine(updatedAmm, removedPosition, existingPosition).position;
+        const combinedPosition = Position.combine(updatedAmm, removedPosition, existingPosition).position;
 
-        if (postPosition.size === ZERO && postPosition.balance < ZERO) {
+        if (combinedPosition.size === ZERO && combinedPosition.balance < ZERO) {
             throw Errors.simulation(
                 'PositionBankrupt: removing range leaves closed position with negative balance',
                 ErrorCode.INSUFFICIENT_MARGIN,
                 {
-                    balance: postPosition.balance.toString(),
-                    deficit: (-postPosition.balance).toString(),
+                    balance: combinedPosition.balance.toString(),
+                    deficit: (-combinedPosition.balance).toString(),
                 }
             );
         }
+
+        // LibAccount.updatePosition credits a non-negative closed balance to Gate and deletes the stored position.
+        const postPosition = combinedPosition.size === ZERO ? Position.empty() : combinedPosition;
 
         const simulation: RemoveSimulation = {
             removedPosition,

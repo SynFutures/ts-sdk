@@ -1,4 +1,17 @@
-import { abs, asInt24, asUint24, max, shiftLeft, shiftRight, tickToWad, wdiv, wdivUp, wmul, wmulUp } from '../math';
+import {
+    abs,
+    asInt24,
+    asUint24,
+    max,
+    shiftLeft,
+    shiftRight,
+    tickToDisplayWad,
+    tickToWad,
+    wdiv,
+    wdivUp,
+    wmul,
+    wmulUp,
+} from '../math';
 import { MAX_UINT_24, MAX_UINT_48, RATIO_BASE, ZERO } from '../constants';
 import { Errors } from './error';
 
@@ -8,7 +21,8 @@ export class Order {
     public readonly tick: number;
     public readonly nonce: number;
 
-    private readonly _targetPrice: bigint; // cached price at tick
+    private readonly _contractPrice: bigint; // contract-exact price at tick
+    private readonly _targetPrice: bigint; // display-rounded price at tick
 
     constructor(balance: bigint, size: bigint, tick: number, nonce: number) {
         this.balance = balance;
@@ -16,31 +30,32 @@ export class Order {
         this.tick = tick;
         this.nonce = nonce;
 
-        this._targetPrice = tickToWad(tick);
+        this._contractPrice = tickToWad(tick);
+        this._targetPrice = tickToDisplayWad(tick);
     }
 
     /**
-     * Get the target price (price at tick) for this order.
-     * @returns Target price in WAD format
+     * Get the display target price (price at tick) for this order.
+     * @returns Display target price in WAD format
      */
     get targetPrice(): bigint {
         return this._targetPrice;
     }
 
     /**
-     * Get the notional value of this order at the target price.
-     * Formula: value = targetPrice * abs(size)
+     * Get the notional value of this order at the contract target price.
+     * Formula: value = contractPrice * abs(size)
      * @returns Order value in WAD format
      */
     get value(): bigint {
-        return wmul(this._targetPrice, abs(this.size));
+        return wmul(this._contractPrice, abs(this.size));
     }
 
     /**
      * Calculate order leverage based on mark price and taken amount
      */
     leverage(markPrice: bigint, taken: bigint = ZERO): bigint {
-        const price = taken === ZERO ? this.targetPrice : markPrice;
+        const price = taken === ZERO ? this._contractPrice : markPrice;
 
         const value = wmul(price, abs(this.size));
         return wdiv(value, this.balance);
@@ -67,8 +82,8 @@ export class Order {
     marginForLeverage(markPrice: bigint, leverage: bigint, marginBufferInBps: number = 0): bigint {
         const baseQuantity = abs(this.size);
 
-        // Use max(targetPrice, markPrice) to deduce the base margin, by design of oyster amm
-        const effectivePrice = max(this.targetPrice, markPrice);
+        // Use max(contractPrice, markPrice) to deduce the base margin, by design of oyster amm
+        const effectivePrice = max(this._contractPrice, markPrice);
 
         // Calculate base margin: effectivePrice * baseQuantity / leverage
         // Using wdivUp and wmulUp for conservative (rounding up) calculation

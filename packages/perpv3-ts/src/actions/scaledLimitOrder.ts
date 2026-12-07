@@ -17,13 +17,16 @@ import type { PlaceSimulation } from './order';
 
 const MIN_INT_128 = -(1n << 127n);
 const MAX_INT_128 = (1n << 127n) - 1n;
+const MIN_INT_96 = -(1n << 95n);
+const MAX_INT_96 = (1n << 95n) - 1n;
 
 export interface ScaledLimitOrderSimulateOptions {
     /**
-     * Optional current pearl nonces keyed by tick (from `Instrument.pearls(expiry, tick)`).
+     * Optional current pearl nonces keyed by tick (from `Observer.getPearls(instrument, expiry, [tick])`).
      * When provided for a tick, an unclaimed `oid` at that tick only occupies the current order slot
      * if `Order.unpackKey(oid).nonce === currentNonce`. When omitted for a tick, any unclaimed `oid`
-     * at that tick is conservatively treated as occupying the slot (matching `LibAccount.addOrder`).
+     * at that tick is conservatively treated as occupying the slot (matching `LibAccount.addOrder`)
+     * and propagates an uncertain slot against `MAX_ORDER_OR_RANGE` for subsequent batch levels.
      */
     pearlNonces?: ReadonlyMap<number, number> | Readonly<Record<number, number>>;
 }
@@ -174,14 +177,20 @@ export class ScaledLimitOrderInput {
         // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
         // so only release a tick when the current pearl nonce is known to have advanced past `oid.nonce`.
         const occupiedTicks = new Set<number>();
+        const unknownNonceTicks = new Set<number>();
         for (const oid of snapshot.portfolio.oids) {
             const { tick, nonce } = Order.unpackKey(oid);
             const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
-            if (currentNonce === undefined || currentNonce === nonce) {
+            if (currentNonce === undefined) {
+                occupiedTicks.add(tick);
+                unknownNonceTicks.add(tick);
+            } else if (currentNonce === nonce) {
                 occupiedTicks.add(tick);
             }
         }
         let orderCount = snapshot.portfolio.oids.length;
+        let uncertainSlotCount = 0;
+        let involvedFund = amm.involvedFund;
 
         const orders: (ScaledOrderDetail | null)[] = [];
         const failures: ScaledLimitOrderSimulation['failures'] = [];
@@ -234,7 +243,8 @@ export class ScaledLimitOrderInput {
                 }
 
                 // 5. Minimum order value check (Broker.sol:63-65)
-                const order = new Order(pulledAmount, signedPortionSize, tick, 0);
+                const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
+                const order = new Order(pulledAmount, signedPortionSize, tick, currentNonce ?? 0);
                 if (order.value < instrumentSetting.minOrderValue) {
                     throw Errors.validation(
                         'OrderTrivial: order value below minimum order value',
@@ -246,8 +256,28 @@ export class ScaledLimitOrderInput {
                     );
                 }
 
-                // 6. Evolving LibAccount.addOrder checks: OrderOccupied & OrderFull (LibAccount.sol:115-125)
+                // 6. Pearl int96 order size bound (LibPearl.updateTickOrder) & AMM involvedFund uint128 bound (Broker.place)
+                if (signedPortionSize < MIN_INT_96 || signedPortionSize > MAX_INT_96) {
+                    throw Errors.validation('Order size exceeds int96 pearl limit', ErrorCode.OVERFLOW, {
+                        tick,
+                        size: signedPortionSize.toString(),
+                    });
+                }
+                if (involvedFund + pulledAmount > MAX_UINT_128) {
+                    throw Errors.simulation('AMM involvedFund exceeds uint128', ErrorCode.OVERFLOW, {
+                        tick,
+                        involvedFund: involvedFund.toString(),
+                        amount: pulledAmount.toString(),
+                    });
+                }
+
+                // 7. Evolving LibAccount.addOrder checks: OrderOccupied & OrderFull (LibAccount.sol:115-125)
                 if (occupiedTicks.has(tick)) {
+                    if (unknownNonceTicks.has(tick) && orderCount + uncertainSlotCount < MAX_ORDER_OR_RANGE) {
+                        // Without pearlNonces, an advanced nonce on-chain could allow this level into the next slot.
+                        uncertainSlotCount += 1;
+                        unknownNonceTicks.delete(tick);
+                    }
                     throw Errors.validation(
                         `OrderOccupied: order slot already occupied at tick ${tick}`,
                         ErrorCode.INVALID_TICK,
@@ -263,10 +293,18 @@ export class ScaledLimitOrderInput {
                         { orderCount, maxOrders: MAX_ORDER_OR_RANGE }
                     );
                 }
+                if (orderCount + uncertainSlotCount >= MAX_ORDER_OR_RANGE) {
+                    throw Errors.validation(
+                        `OrderFull: remaining order slot capacity is indeterminate without pearlNonces (up to ${orderCount + uncertainSlotCount}/${MAX_ORDER_OR_RANGE} slots may be occupied)`,
+                        ErrorCode.INVALID_PARAM,
+                        { orderCount, uncertainSlotCount, maxOrders: MAX_ORDER_OR_RANGE }
+                    );
+                }
 
-                // Level succeeded -> evolve occupied ticks and order count for subsequent levels in the batch
+                // Level succeeded -> evolve occupied ticks, order count, and AMM involvedFund for subsequent levels
                 occupiedTicks.add(tick);
                 orderCount += 1;
+                involvedFund += pulledAmount;
 
                 const placeParam: PlaceParam = {
                     expiry: snapshot.expiry,

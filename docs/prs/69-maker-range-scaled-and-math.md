@@ -10,7 +10,15 @@
 - **LP add.** `Liquidity.add` validates deltas against the IMR minimum and the `16096` cap before it floors the lower edge and ceils the upper edge to range spacing. The aligned edge is the furthest delta that can reach that edge. Cap each delta, replay the contract's alignment, and reject an unreachable range with `AddInvalidTickDelta`. At AMM tick 3, upper tick 16100 requires calldata delta 16096 because tick 16099 rounds to 16100. A distance below the minimum cannot reach the same edge with a larger delta.
 - **LP remove.** The observer returns zero when the oracle read fails. Reject a nonpositive mark before updating funding strictly for perpetuals (`snapshot.expiry === PERP_EXPIRY`, matching `Liquidity.sol:114-117`), allowing dated-future removals to proceed when `markPrice === 0n`, then realize the existing position's funding and social loss before combining it with the range position. Keep the signed `Range.toPosition` math and forward-check the minimum margin against both asymmetric range edges.
 - **Scaled limit orders.** Validate mark availability, `int128` total size (`MIN_INT_128 <= signedTotalSize <= MAX_INT_128`), and all raw `uint128` margins before per-level placement. Size each order with half-up `wmulInt` and apply the same rounding in reverse to find `minBase`. Because `Observer._buildPortfolio` reports aggregate `pearl.taken` across all makers at the current nonce, only release an unclaimed `oid`'s tick when optional `options.pearlNonces` proves the tick's current pearl nonce has advanced past `oid.nonce` (defaulting conservatively to occupied when omitted), while all unclaimed `oids` still count toward the 30-slot `OrderFull` cap. Successful placements reserve their tick for the rest of the batch, and `batchPlaceParam` preserves the submitted ticks and ratios.
-- **Depth chart boundaries (`packages/perpv3-ts/src/frontend/chart.ts`).** Use `tickToDisplayWad` for the default `minPriceDelta` round-trip in `getDepthRangeDataByLiquidityDetails` so initialized boundary ticks (such as `amm.tick = 49` with `tids = [-100, 50]`) retain ask/bid depth without shifting down by 1 tick, while keeping contract-exact `tickToWad` for on-chain sizing.
+- **Depth chart boundaries (`packages/perpv3-ts/src/frontend/chart.ts`, `packages/perpv3-ts/src/utils/depth.ts`)**: Use `tickToDisplayWad` for the default `minPriceDelta` round-trip in `getDepthRangeDataByLiquidityDetails` and include resting maker orders at the boundary endpoint tick in `buildDepthLevels` so initialized boundary ticks (such as `amm.tick = 49` with `tids = [-100, 50]` and `pearl.left = -2 * WAD`) retain both tick labels and resting order quantities.
+
+## Tier 2 (`gpt-6.2-astra` `xhigh` `#6214431284`)
+
+- **`[P2]` Shared range tick-delta validation & `uint96` add margin bound (`packages/perpv3-ts/src/types/setting.ts`, `packages/perpv3-ts/src/actions/range.ts`)**: Added `InstrumentSetting.resolveAddRangeTickDeltas` and delegated both `isRangeTickPairValid` and `AddInput.simulate` to it so `TICK_DELTA_MAX (16096)` and outward range-spacing alignment stay 100% consistent; also checked `roundedAmount <= MAX_UINT_96` in `AddInput.simulate` (`[P3]`).
+- **`[P2]` Cleared closed position on remove (`packages/perpv3-ts/src/actions/range.ts`)**: `RemoveInput.simulate` returns `Position.empty()` as `postPosition` when `combinedPosition.size === 0n` and `combinedPosition.balance >= 0n` (matching `LibAccount.updatePosition` crediting the closed balance to Gate and deleting the stored position).
+- **`[P2]` `Order.targetPrice` display vs contract math (`packages/perpv3-ts/src/types/order.ts`)**: `Order.targetPrice` returns `tickToDisplayWad(this.tick)` while `value`, `leverage`, and `marginForLeverage` continue using contract-exact `tickToWad(this.tick)`.
+- **`[P2]` Boundary resting order in depth chart (`packages/perpv3-ts/src/utils/depth.ts`)**: `buildDepthLevels` processes resting maker orders at the boundary endpoint tick (`currTick +/- tickDelta`) when within `length`.
+- **`[P2]` `ScaledLimitOrderInput` `int96` pearl bound, running `amm.involvedFund`, uncertain slot propagation, & known pearl nonce (`packages/perpv3-ts/src/actions/scaledLimitOrder.ts`)**: Enforced signed `int96` per-level pearl size bound (`LibPearl.updateTickOrder`) and running `involvedFund + pulledAmount <= MAX_UINT_128` (`Broker.place`) before updating slots; propagated `uncertainSlotCount` when `options.pearlNonces` is omitted for an unclaimed `oid` tick near `MAX_ORDER_OR_RANGE (30)`; constructed simulated `Order` instances with `currentNonce ?? 0`; and cited `Observer.getPearls(instrument, expiry, [tick])` in JSDoc (`[P3]`).
 
 The Round 1 edits in `setting.ts` cover one import and two display-price assignments only. The current PR #67 branch also changes the adjacent tick-selection lines in `alignLimitOrderTargetPrice`. A three-way merge reproduces a conflict in that method. The combined method keeps PR #67's tick selection and calls `tickToDisplayWad` on the result. The branch already shares the trade fixture with PR #67. At tick 0, the combined fixture uses exact WAD and PR #67's zero stability fee.
 
@@ -157,27 +165,19 @@ diff --git a/packages/perpv3-ts/src/actions/range.ts b/packages/perpv3-ts/src/ac
 index c4f1d75..3013725 100644
 --- a/packages/perpv3-ts/src/actions/range.ts
 +++ b/packages/perpv3-ts/src/actions/range.ts
-@@ -64,11 +122,59 @@ export class AddInput {
+@@ -64,11 +122,56 @@ export class AddInput {
 
 -        const imr = instrumentSetting.imr;
-+        // Liquidity.add floors the lower tick and ceils the upper tick after validating calldata deltas.
-+        // Each aligned distance is the largest delta that can reach its edge, so a smaller cap can still round to it.
 +        const { minTickDelta } = instrumentSetting;
-+        const tickDeltaLower = Math.min(ammTick - lowerTick, TICK_DELTA_MAX);
-+        const tickDeltaUpper = Math.min(upperTick - ammTick, TICK_DELTA_MAX);
-+        const effectiveTickDeltaLower = tickDeltaLower === 0 ? tickDeltaUpper : tickDeltaLower;
-+        if (
-+            effectiveTickDeltaLower < minTickDelta ||
-+            tickDeltaUpper < minTickDelta ||
-+            instrumentSetting.alignRangeTickLower(ammTick - effectiveTickDeltaLower) !== lowerTick ||
-+            instrumentSetting.alignRangeTickUpper(ammTick + tickDeltaUpper) !== upperTick
-+        ) {
++        const resolved = instrumentSetting.resolveAddRangeTickDeltas(this.tickLower, this.tickUpper, ammTick);
++        if (!resolved) {
 +            throw Errors.validation(
 +                `AddInvalidTickDelta: no tick deltas in [${minTickDelta}, ${TICK_DELTA_MAX}] align to [${lowerTick}, ${upperTick}]`,
 +                ErrorCode.INVALID_TICK,
 +                { ammTick, lowerTick, upperTick, minTickDelta, maxTickDelta: TICK_DELTA_MAX }
 +            );
 +        }
++        const { tickDeltaLower, tickDeltaUpper } = resolved;
 
 -        // Align ticks to range spacing
 -        const upperTick = instrumentSetting.alignRangeTickUpper(this.tickUpper);
@@ -204,8 +204,13 @@ index c4f1d75..3013725 100644
 +        }
 
 -        // Create a temporary Range instance to use its methods
-+        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + AddTrivial check
++        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + uint96 encode bound + AddTrivial check
 +        const roundedAmount = roundUpMarginPull(this.marginAmount, instrumentSetting.quoteDecimals);
++        if (roundedAmount > MAX_UINT_96) {
++            throw Errors.validation('Add margin amount exceeds uint96', ErrorCode.OVERFLOW, {
++                amount: roundedAmount.toString(),
++            });
++        }
 +        const imr = instrumentSetting.imr;
          const tempRange = new Range(0n, 0n, 0n, ammForAdd.sqrtPX96, lowerTick, upperTick);
 -        const { liquidity } = tempRange.calcEntryDelta(ammForAdd.sqrtPX96, this.marginAmount, imr);
@@ -223,7 +228,7 @@ index c4f1d75..3013725 100644
 +            );
 +        }
 
-@@ -181,10 +279,43 @@ export class RemoveInput {
+@@ -181,10 +279,46 @@ export class RemoveInput {
 
 -        // foundRange is already a Range instance with ticks, so we can use it directly
 -        const rangeWithTicks = foundRange;
@@ -254,18 +259,21 @@ index c4f1d75..3013725 100644
 +
 +        const removedPosition = rangeWithTicks.toPosition(updatedAmm);
 +        const existingPosition = realizePosition(updatedAmm, Position.ensureInstance(portfolio.position));
-+        const postPosition = Position.combine(updatedAmm, removedPosition, existingPosition).position;
++        const combinedPosition = Position.combine(updatedAmm, removedPosition, existingPosition).position;
 +
-+        if (postPosition.size === ZERO && postPosition.balance < ZERO) {
++        if (combinedPosition.size === ZERO && combinedPosition.balance < ZERO) {
 +            throw Errors.simulation(
 +                'PositionBankrupt: removing range leaves closed position with negative balance',
 +                ErrorCode.INSUFFICIENT_MARGIN,
 +                {
-+                    balance: postPosition.balance.toString(),
-+                    deficit: (-postPosition.balance).toString(),
++                    balance: combinedPosition.balance.toString(),
++                    deficit: (-combinedPosition.balance).toString(),
 +                }
 +            );
 +        }
++
++        // LibAccount.updatePosition credits a non-negative closed balance to Gate and deletes the stored position.
++        const postPosition = combinedPosition.size === ZERO ? Position.empty() : combinedPosition;
 
          const simulation: RemoveSimulation = {
 -            removedPosition: removedPosition,
@@ -282,7 +290,7 @@ diff --git a/packages/perpv3-ts/src/actions/scaledLimitOrder.ts b/packages/perpv
 index 46e4cb1..92b4c85 100644
 --- a/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
 +++ b/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
-@@ -56,9 +119,67 @@ export class ScaledLimitOrderInput {
+@@ -56,9 +119,73 @@ export class ScaledLimitOrderInput {
 
 -        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
 +        // Instrument.batchPlace checks _onlyPlaceNotPaused(), onlyTradeable(expiry), and amm.status != DORMANT upfront
@@ -344,14 +352,20 @@ index 46e4cb1..92b4c85 100644
 +        // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
 +        // so only release a tick when the current pearl nonce is known to have advanced past `oid.nonce`.
 +        const occupiedTicks = new Set<number>();
++        const unknownNonceTicks = new Set<number>();
 +        for (const oid of snapshot.portfolio.oids) {
 +            const { tick, nonce } = Order.unpackKey(oid);
 +            const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
-+            if (currentNonce === undefined || currentNonce === nonce) {
++            if (currentNonce === undefined) {
++                occupiedTicks.add(tick);
++                unknownNonceTicks.add(tick);
++            } else if (currentNonce === nonce) {
 +                occupiedTicks.add(tick);
 +            }
 +        }
 +        let orderCount = snapshot.portfolio.oids.length;
++        let uncertainSlotCount = 0;
++        let involvedFund = amm.involvedFund;
 
 @@ -94,9 +289,9 @@ export class ScaledLimitOrderInput {
 
@@ -399,3 +413,4 @@ index 46e4cb1..92b4c85 100644
 - `2026-12-06 19:58` — **User / Coordinator requirement**: Scoped `S4` to `fix/maker-range-scaled-and-math` in `SynFutures/ts-sdk` covering `Range` / `AddInput` / `RemoveInput` (`updateAmmFundingIndex`, asymmetric `Range.minMargin` verified through forward `entryDelta` after quote-decimal rounding, `AddTrivial`, `TICK_DELTA_MAX = 16096`, `RangeOccupied` / `RangeFull = 30`, `RemoveInput` funding/socialLoss realization, signed `wmulInt` without `- 1n`), `ScaledLimitOrderInput` (`Broker.sol` `wmul` sizing, no mark-price buffer, duplicate-tick / `OrderFull = 30` sequential evolution, exact `batchPlaceParam` payload), and `math.ts` (`sqrtX96ToWad` / `wadToSqrtX96` / `sqrtX96ToTick` vs display helpers).
 - `2026-12-06 21:17–21:39` — **Verified implementation & Draft PR**: Implemented all 3 `S4` items in `/Users/long/Git/synfutures/.worktrees/perp-s4-maker-range-scaled`, verified unit + Anvil devnet + tarball consumer checks, committed `f28a1c48c0ab09ecf9038ade930eb4a564086e55`, and opened Draft [PR #69](https://github.com/SynFutures/ts-sdk/pull/69).
 - `2026-12-07 08:54–08:58` — **Tier 1 Round 2 fixes**: Addressed all 3 `[P2]` findings + 1 `[P3]` item from review `#6211362276` (pearl-nonce-based `OrderOccupied` gating via optional `options.pearlNonces` instead of aggregate `ordersTaken`, perpetual-only `markPrice <= 0n` check in `RemoveInput.simulate` with dated-future zero-mark test, `tickToDisplayWad` boundary preservation in `getDepthRangeDataByLiquidityDetails`, and upfront `int128` `signedTotalSize` check).
+- `2026-12-07 09:25–09:30` — **Tier 2 fixes (`#6214431284`)**: Addressed all 8 `[P2]` + 2 `[P3]` findings from `gpt-6.2-astra` (`xhigh`), verified 35/35 sandboxed unit suites (`385/385`), `build`, `build:check`, `typecheck:{tests,public,examples}`, `lint`, `format:check`, and `S4`/`S7` preflight (`0` errors).

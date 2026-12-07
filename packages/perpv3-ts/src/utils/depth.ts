@@ -117,6 +117,23 @@ export function buildDepthLevels(
         tick = right ? tick + 1 : tick - 1;
     }
 
+    // Include resting maker orders at the boundary endpoint tick when that endpoint sits within `length`.
+    const endTick = right ? currTick + tickDelta : currTick - tickDelta;
+    const endPearl = tick2Pearl.get(endTick);
+    if (endPearl && ((right && endPearl.left < 0n) || (!right && endPearl.left > 0n))) {
+        const endPage = calcPage(currTick, endTick, pageAdjustmentDelta, size, right);
+        if (endPage < length) {
+            let endBaseQuantity = page2BaseQuantity.get(endPage) ?? ZERO;
+            endBaseQuantity += absBigInt(endPearl.left);
+            const targetPX96 = tickToSqrtX96(endTick);
+            if (currentPX96 !== targetPX96) {
+                endBaseQuantity += calcDeltaBase(currentPX96, targetPX96, currentLiquidity, false);
+            }
+            page2BaseQuantity.set(endPage, endBaseQuantity);
+            lastPageTick.set(endPage, endTick);
+        }
+    }
+
     for (const [page, baseQuantity] of page2BaseQuantity) {
         const tick = lastPageTick.get(page);
         if (tick !== undefined) ret.push({ tick, price: tickToWad(tick), baseQuantity });
