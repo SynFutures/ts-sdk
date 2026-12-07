@@ -532,11 +532,17 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
             blockHeight: 9_999_123,
         });
         const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
-        const quoteToTarget = buildQuotation(snapshot, 4n * WAD, {
+        const unpinnedTarget = buildQuotation(snapshot, 4n * WAD, {
             entryNotional: 4n * contractTickToWad(5),
             postTick: 11,
             sqrtPostFairPX96: tickToSqrtX96(11),
         });
+
+        const quoteToTarget = new QuotationWithSize(
+            unpinnedTarget.size,
+            unpinnedTarget.quotation,
+            BigInt(snapshot.blockInfo.height)
+        );
 
         // 1. Default without allowMarketOnly still throws when totalBase <= sizeToTarget
         const equalInput = new CrossLimitOrderInput(TRADER, Side.LONG, 4n * WAD, 10);
@@ -581,7 +587,7 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
         );
         await expect(
             smallerInput.simulateWithInquire(unknownHeight, quoteToTarget, userSetting, rpcConfig)
-        ).rejects.toThrow('or an explicit same-block marketOnlyQuotation');
+        ).rejects.toThrow('positive mined snapshot.blockInfo.height');
         // Pending snapshot with positive unmined height must NOT re-quote via blockNumber
         const pendingSnap = snapshot.with({ isPendingBlock: true });
         await expect(
@@ -651,6 +657,21 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
             })
         );
         expect(smallerCurrentResult.isMarketOnly).toBe(true);
+
+        readContract.mockClear();
+        readContract.mockResolvedValueOnce([
+            1n * WAD,
+            { ...quoteToTarget.quotation, postTick: 10 },
+            snapshot.blockInfo,
+        ]);
+        readContract.mockResolvedValueOnce([quoteToTarget.size, quoteToTarget.quotation, snapshot.blockInfo]);
+        const staleBoundary = new QuotationWithSize(1n, quoteToTarget.quotation, BigInt(snapshot.blockInfo.height - 1));
+        const pinned = await equalInput.simulateWithInquire(snapshot, staleBoundary, userSetting, currentRpcConfig);
+        expect(pinned.isMarketOnly).toBe(true);
+        expect(readContract.mock.calls.map(([call]) => [call.args[2], call.blockNumber])).toEqual([
+            [11, BigInt(snapshot.blockInfo.height)],
+            [12, BigInt(snapshot.blockInfo.height)],
+        ]);
 
         for (const change of [
             { tick: 2 },

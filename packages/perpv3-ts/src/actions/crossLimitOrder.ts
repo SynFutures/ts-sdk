@@ -8,6 +8,7 @@ import {
     ErrorCode,
     PairSnapshot,
     QuotationWithSize,
+    buildInquireByTickResult,
     Side,
     sideSign,
     UserSetting,
@@ -128,7 +129,7 @@ export class CrossLimitOrderInput {
             });
         }
 
-        if (options?.allowMarketOnly) {
+        if (options?.allowMarketOnly || quotationWithSize.blockNumber !== undefined) {
             this.assertQuotationMatchesSnapshot(snapshot, quotationWithSize, 'quotationWithSize');
         }
 
@@ -250,19 +251,46 @@ export class CrossLimitOrderInput {
 
     /**
      * Async cross-limit simulation helper that supports opt-in market-only execution (`allowMarketOnly: true` by default):
-     * - When `baseQuantity > quotationWithSize.baseQuantity`, runs standard two-leg simulation with zero extra RPC calls.
-     * - When `baseQuantity === quotationWithSize.baseQuantity`, reuses `quotationWithSize` with zero extra RPC calls.
-     * - When `baseQuantity < quotationWithSize.baseQuantity`, re-quotes exact `signedTotalBase` via `inquireByBaseSize`
-     *   pinned to `snapshot.blockInfo.height` (requires `RpcConfig` and a positive height).
-     *   Checks pre-trade AMM and oracle prices against the snapshot.
+     * Reads the size to the target tick and any exact-size quote at the mined snapshot block.
+     * A caller-supplied quote from that block can be reused.
      */
     async simulateWithInquire(
         snapshot: PairSnapshot,
-        quotationWithSize: QuotationWithSize,
+        suppliedQuote: QuotationWithSize | undefined,
         userSetting: UserSetting,
         config: ApiConfig | RpcConfig,
         options?: Omit<CrossLimitOrderSimulateOptions, 'allowMarketOnly'> & { allowMarketOnly?: boolean }
     ): Promise<CrossLimitOrderResult> {
+        let quotationWithSize = suppliedQuote;
+        if (!isApiConfig(config)) {
+            if (snapshot.isPendingBlock || !(snapshot.blockInfo.height > 0)) {
+                throw Errors.validation(
+                    'Cross-limit pricing requires a positive mined snapshot.blockInfo.height',
+                    ErrorCode.INVALID_PARAM
+                );
+            }
+            const blockNumber = BigInt(snapshot.blockInfo.height);
+            if (quotationWithSize?.blockNumber !== blockNumber) {
+                if (config.observer.version === 'legacy') {
+                    throw Errors.validation(
+                        'A legacy Observer requires a target quote pinned to the snapshot block',
+                        ErrorCode.INVALID_PARAM
+                    );
+                }
+                quotationWithSize = await buildInquireByTickResult(
+                    snapshot.instrumentAddress,
+                    snapshot.expiry,
+                    this.side,
+                    this.targetTick,
+                    config,
+                    { blockNumber }
+                );
+            }
+        }
+        if (!quotationWithSize) {
+            throw Errors.validation('A target quote is required with an API configuration', ErrorCode.INVALID_PARAM);
+        }
+
         const allowMarketOnly = options?.allowMarketOnly ?? true;
         if (!allowMarketOnly || this.baseQuantity > quotationWithSize.baseQuantity) {
             return this.simulate(snapshot, quotationWithSize, userSetting, {
@@ -271,7 +299,13 @@ export class CrossLimitOrderInput {
             });
         }
 
-        if (this.baseQuantity === quotationWithSize.baseQuantity || options?.marketOnlyQuotation !== undefined) {
+        const exactQuote = options?.marketOnlyQuotation;
+        const reuseExact =
+            exactQuote !== undefined &&
+            (isApiConfig(config) ||
+                (exactQuote instanceof QuotationWithSize &&
+                    exactQuote.blockNumber === BigInt(snapshot.blockInfo.height)));
+        if (this.baseQuantity === quotationWithSize.baseQuantity || reuseExact) {
             return this.simulate(snapshot, quotationWithSize, userSetting, {
                 ...options,
                 allowMarketOnly: true,
@@ -319,7 +353,7 @@ export class CrossLimitOrderInput {
         return this.simulate(snapshot, quotationWithSize, userSetting, {
             ...options,
             allowMarketOnly: true,
-            marketOnlyQuotation: new QuotationWithSize(signedTotalBase, exactQuotation),
+            marketOnlyQuotation: new QuotationWithSize(signedTotalBase, exactQuotation, readOptions.blockNumber),
         });
     }
 
@@ -378,6 +412,9 @@ export class CrossLimitOrderInput {
         label: string
     ): void {
         if (
+            (quotationWithSize.blockNumber !== undefined &&
+                snapshot.blockInfo.height > 0 &&
+                quotationWithSize.blockNumber !== BigInt(snapshot.blockInfo.height)) ||
             quotationWithSize.quotation.sqrtFairPX96 !== snapshot.amm.sqrtPX96 ||
             quotationWithSize.quotation.tick !== snapshot.amm.tick ||
             quotationWithSize.quotation.mark !== snapshot.priceData.markPrice ||
