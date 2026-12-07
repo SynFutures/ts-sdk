@@ -210,7 +210,7 @@ function pickAddress(value: bigint, from: number, to: number): string {
     return padHex(toHex(pickBigInt(value, from, to)), { size: 20 });
 }
 
-const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function decodeReferralBits(value: bigint): string | undefined {
     const packed = pickBigInt(value, REFERRAL_CODE_OFFSET, REFERRAL_CODE_OFFSET + REFERRAL_CODE_LENGTH);
@@ -223,15 +223,12 @@ function decodeReferralBits(value: bigint): string | undefined {
     for (let i = 0; i < 6; i++) {
         channelBytes[i] = Number((packed >> BigInt((5 - i) * 8)) & 0xffn);
     }
-    let channel: string;
     try {
-        channel = utf8FatalDecoder.decode(channelBytes);
+        return String.fromCharCode(platform, wallet) + utf8FatalDecoder.decode(channelBytes);
     } catch {
-        throw Errors.encoding('referralCode channel must be valid UTF-8', {
-            referralCode: toHex(packed, { size: 8 }),
-        });
+        // The contracts accept arbitrary attribution bytes. The trade fields remain valid.
+        return undefined;
     }
-    return String.fromCharCode(platform, wallet) + channel;
 }
 
 function decodeParamForTradeAndPlace(args: readonly string[]): EncodeTradeParam {

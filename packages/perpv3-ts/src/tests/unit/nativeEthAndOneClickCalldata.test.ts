@@ -839,19 +839,16 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
         expect(encodeTradeParam(decoded)).toEqual(encoded);
     });
 
-    it('rejects malformed UTF-8 bytes in packed referralCode channel when decoding', () => {
+    it('decodes the trade fields when the optional referral channel contains invalid UTF-8', () => {
         const invalidReferralPrefix = 0x4142ff3132333435n << 192n;
         const withInvalidReferral = (word: Hex): Hex =>
             `0x${((BigInt(word) & ((1n << 192n) - 1n)) | invalidReferralPrefix).toString(16).padStart(64, '0')}`;
 
         const trade = encodeTradeParam({ expiry: PERP_EXPIRY, size: 1n, amount: 1n, limitTick: 0, deadline });
-        expect(() => decodeTradeParam([withInvalidReferral(trade[0]), trade[1]])).toThrow(ParamsEncodeError);
-        expect(() => decodeTradeParam([withInvalidReferral(trade[0]), trade[1]])).toThrow(
-            'referralCode channel must be valid UTF-8'
-        );
+        expect(decodeTradeParam([withInvalidReferral(trade[0]), trade[1]])).toEqual(decodeTradeParam(trade));
 
         const place = encodePlaceParam({ expiry: PERP_EXPIRY, size: 1n, amount: 1n, tick: 0, deadline });
-        expect(() => decodePlaceParam([withInvalidReferral(place[0]), place[1]])).toThrow(ParamsEncodeError);
+        expect(decodePlaceParam([withInvalidReferral(place[0]), place[1]])).toEqual(decodePlaceParam(place));
 
         const add = encodeAddParam({
             expiry: PERP_EXPIRY,
@@ -861,7 +858,7 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
             limitTicks: 42,
             deadline,
         });
-        expect(() => decodeAddParam([withInvalidReferral(add[0]), add[1]])).toThrow(ParamsEncodeError);
+        expect(decodeAddParam([withInvalidReferral(add[0]), add[1]])).toEqual(decodeAddParam(add));
 
         const batch = encodeBatchPlaceParam({
             expiry: PERP_EXPIRY,
@@ -871,9 +868,24 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
             ratios: [5000, 5000],
             deadline,
         });
-        expect(() => decodeBatchPlaceParam([withInvalidReferral(batch[0]), batch[1], batch[2]])).toThrow(
-            ParamsEncodeError
+        expect(decodeBatchPlaceParam([withInvalidReferral(batch[0]), batch[1], batch[2]])).toEqual(
+            decodeBatchPlaceParam(batch)
         );
+    });
+
+    it('round-trips the leading UTF-8 byte order mark in a referral channel', () => {
+        const referralCode = 'AB\uFEFF123';
+        const words = encodeTradeParam({
+            expiry: PERP_EXPIRY,
+            size: 1n,
+            amount: 1n,
+            limitTick: 0,
+            deadline,
+            referralCode,
+        });
+        const decoded = decodeTradeParam(words);
+        expect(decoded.referralCode).toBe(referralCode);
+        expect(encodeTradeParam(decoded)).toEqual(words);
     });
 
     it.each(['A', 'ABé123', 'ABé12345', '123456789', '\u0100B123456', '😀123456', 'AB12345€'])(
