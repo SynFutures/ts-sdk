@@ -1,5 +1,41 @@
 # @synfutures/perpv3-ts
 
+## 2.0.0
+
+### Major Changes
+
+- 5e9c855: Set Base (`8453`) `pearlSpacing` to `5`. `getPerpInfo` returns `ResolvedPerpInfo` with a required `wethAddress`, and existing `PerpInfo` literals can omit it.
+
+    Calldata encoders still accept `{ address, version }`. When reading `instrument` from a `MarketOrderEncodingParam`, check `'version' in instrument` before accessing `instrument.version`. A network-based deployment carries `chainId` instead.
+
+    Select deployed contracts with `getABI(chainId, contractName)` or pass `{ chainId, address }` to a calldata encoder. Base uses the current Observer. `BASE_LEGACY_OBSERVER_ABI` describes the historical Base Observer. Pass `{ chainId: 8453 }` to `createInstrumentParser` to decode Base receipts, including the six-field `UpdateParam`. The `LEGACY_*_ABI` exports preserve all 243 published Config, Gate, Instrument, and Observer entries and add Base entries with distinct names. Calls by bare name in ethers v5 remain unambiguous, including `setLeverage`, `isAuthorizedLp`, and `setLpWhiteList`. Use the Base exports for the compiled leverage and per-quote LP signatures.
+
+    Export event-only Instrument ABIs for viem topic filtering, including `PlacePaused(bool)`. The legacy tables and event-only exports are static literals so single-export browser bundles can drop unused ABIs. Add the current OneClickRouter and forwarder ABI entries, format the Gate `InvalidForwarderContext` error, and decode `UpdateFundingIndex` halves as signed `int128` values.
+
+- f28a1c4: Align LP range and scaled limit order simulations with on-chain behavior.
+
+    Breaking change for TypeScript consumers of `ScaledOrderDetail`: `detail.simulation.order.nonce` is now `number | undefined`. In 1.x, an unread nonce was reported as zero. Check `nonce !== undefined` before passing it to `Order.packKey` or another number-only API. Zero is a valid observed nonce. For a known nonce, pass the aligned ticks as `pearlTicks` to the RPC snapshot query for the same trader and simulate against that snapshot.
+
+    - Keep contract-exact `LibMath` conversions for sizing and use display prices for aligned limit order targets. Display prices round-trip through `wadToTick` except at `MAX_TICK`, where `MAX_PRICE_WAD` maps to `MAX_TICK - 1`.
+    - Verify LP calldata deltas against the `16096` cap before outward range alignment. `Range` uses signed position math and checks both edges when computing minimum margin. Removing liquidity rejects an unavailable mark price before applying funding and social loss.
+    - Simulate batch orders with contract margin sizing and check all margins for `uint128` overflow before previewing individual placements. Reject unavailable mark prices, count filled but unclaimed orders toward the 30-slot cap, and let a new nonce reuse their ticks. Compute `minBase` from half-up size rounding and return the exact `batchPlaceParam` for signing.
+
+### Patch Changes
+
+- a374a66: Normalize native token aliases to `GATE_NATIVE_TOKEN_ADDRESS` when encoding Gate deposits and withdrawals. Gate transaction and `Deposit`/`Withdraw` event parsers display the sentinel as native ETH without querying ERC-20 metadata. Direct native deposits send ETH, and delegated native withdrawals use zero transaction value. Delegated native deposits remain unsupported.
+
+    Preserve `TransactionRoute` (`'direct' | 'for' | GelatoRouterRoute`) with `route: 'router'` (`subAccountAddress: Address`) unchanged for 1.0.1 exhaustive and discriminant narrowing compatibility, and export `CalldataRoute = TransactionRoute | OneClickRouterRoute` (`route: 'oneClick'`) to encode `OneClickRouter.execute` across Gate and Instrument `*For` calls, including separate `tradeFor` and `placeFor` calls for cross-limit orders. The legacy `route: 'for'` cross-limit order continues to return an inner `Instrument.multicall` for external Gelato wrappers.
+
+    Add optional `referralCode` and Base `limitStabilityFeeRatio` packing and round-trip decoding (`decodeTradeParam`, `decodePlaceParam`, `decodeAddParam`, `decodeBatchPlaceParam`). Referral codes contain two one-byte prefix fields and a six-byte UTF-8 channel.
+
+- e38dd9e: Fix taker trade, close and adjust, cross-limit order, and Base stability fee simulations.
+
+    - Keep zero-slippage `SHORT` trade limit ticks at exact tick boundaries (`tick = 0` at `1.0` WAD) instead of adding an unconditional `+ 1` tick offset.
+    - Round positive margin pulls up to quote-token atoms, distinguish `Position.equity(..., true)` from `Position.maxWithdrawable`, and enforce `ForbidNegativeAdjust` and `PositionBankrupt`. Automatic close sizing accounts for fees at the allowed limit. Automatic sizing uses the quoted notional for the directional no-limit sentinels.
+    - Advance AMM funding using the contract’s fair price and realize perpetual funding and social loss in `AdjustInput`, enforcing `PositionNotExist`.
+    - Resolve the tighter cross-limit tick before margin sizing. Opt-in market-only execution reuses the quote at equality and requires a block-pinned RPC re-quote or explicit same-block quotation for smaller orders. Check both AMM and oracle prices when validating a replacement quote.
+    - Load Base’s packed stability fee setting from RPC at the snapshot block and preserve it in API snapshots. Evaluate deviation and total fee bounds with contract arithmetic, and carry `limitStabilityFeeRatio` from simulation into calldata with the default of zero.
+
 ## 1.0.1
 
 ### Patch Changes
