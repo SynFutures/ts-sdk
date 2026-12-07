@@ -106,6 +106,25 @@ try {
         'Node tooling entered browser bundle'
     );
     run(consumerNode, ['--disallow-code-generation-from-strings', browser]);
+
+    const {
+        outputFiles: [gateBundle],
+    } = await build({
+        stdin: {
+            contents: `import { CURRENT_GATE_ABI } from '${manifest.name}/abis'; console.log(CURRENT_GATE_ABI.length);`,
+            resolveDir: consumer,
+        },
+        platform: 'browser',
+        format: 'esm',
+        bundle: true,
+        minify: true,
+        write: false,
+    });
+    const gateBundleBytes = gateBundle.contents.length;
+    assert(gateBundleBytes < 15_000, `Gate-only browser bundle is ${gateBundleBytes} bytes (expected < 15,000)`);
+    assert.doesNotMatch(gateBundle.text, /TradeStabilityFeeLimit|UpdateFundingIndex/);
+    log(`Packed Gate-only browser bundle: ${gateBundleBytes} bytes`);
+
     log(
         `Packed consumer passed on Node ${run(consumerNode, ['-p', 'process.versions.node']).trim()}: ${entries.length} ESM/CJS entries, NodeNext types, shared entry identity, calldata/parser runtime, browser bundle, clean npm install`
     );

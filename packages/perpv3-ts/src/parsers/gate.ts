@@ -18,8 +18,11 @@ function stringify(values: readonly unknown[]): string {
 }
 
 function isNative(token: string, deps?: ParserDeps): boolean {
-    if (!deps?.nativeTokenAddress) return false;
-    return token.toLowerCase() === deps.nativeTokenAddress.toLowerCase();
+    const address = token.toLowerCase();
+    // Gate packs LibConst.NATIVE_TOKEN_ADDRESS even when the network uses another native alias.
+    return (
+        address === '0x1d6b1d2ad091bec4aae6a131c92008701531fdaf' || address === deps?.nativeTokenAddress?.toLowerCase()
+    );
 }
 
 async function formatDepositArg(arg: Hex, deps?: ParserDeps): Promise<string> {
@@ -117,6 +120,9 @@ const gateErrorParsers: ErrorParserMap = {
     NotHandler() {
         return 'NotHandler';
     },
+    InvalidForwarderContext() {
+        return 'InvalidForwarderContext';
+    },
 };
 
 export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRENT_GATE_ABI> {
@@ -193,10 +199,13 @@ export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRE
                         trader: Address;
                         quantity: bigint;
                     };
+                    const formattedQuantity = isNative(quote, deps)
+                        ? `${formatUnitsSafe(quantity, 18)} NATIVE`
+                        : await formatTokenAmount(quantity, quote, deps);
                     return `Deposit(quote: ${await formatAddress(quote, deps)}, trader: ${await formatAddress(
                         trader,
                         deps
-                    )}, quantity: ${await formatTokenAmount(quantity, quote, deps)})`;
+                    )}, quantity: ${formattedQuantity})`;
                 }
                 case 'Withdraw': {
                     const { quote, trader, quantity } = args as {
@@ -204,10 +213,13 @@ export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRE
                         trader: Address;
                         quantity: bigint;
                     };
+                    const formattedQuantity = isNative(quote, deps)
+                        ? `${formatUnitsSafe(quantity, 18)} NATIVE`
+                        : await formatTokenAmount(quantity, quote, deps);
                     return `Withdraw(quote: ${await formatAddress(quote, deps)}, trader: ${await formatAddress(
                         trader,
                         deps
-                    )}, quantity: ${await formatTokenAmount(quantity, quote, deps)})`;
+                    )}, quantity: ${formattedQuantity})`;
                 }
                 case 'Gather':
                 case 'Scatter': {

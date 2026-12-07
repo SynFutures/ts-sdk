@@ -1,18 +1,6 @@
 import { encodeFunctionData, type Address, type Hex } from 'viem';
-import { getABI, CURRENT_GELATO_RELAY_ROUTER_ABI, CURRENT_INSTRUMENT_ABI } from '../../abis';
-import {
-    Errors,
-    ErrorCode,
-    MAX_CANCEL_ORDER_COUNT,
-    Side,
-    type AddParam,
-    type AdjustParam,
-    type BatchPlaceParam,
-    type FillParam,
-    type PlaceParam,
-    type RemoveParam,
-    type TradeParam,
-} from '../../types';
+import { getABI, CURRENT_INSTRUMENT_ABI } from '../../abis';
+import { Errors, ErrorCode, MAX_CANCEL_ORDER_COUNT, Side, type FillParam, type RemoveParam } from '../../types';
 import {
     encodeAddParam,
     encodeAdjustParam,
@@ -22,14 +10,20 @@ import {
     encodePlaceParam,
     encodeRemoveParam,
     encodeTradeParam,
+    type EncodeAddParam,
+    type EncodeAdjustParam,
+    type EncodeBatchPlaceParam,
+    type EncodePlaceParam,
+    type EncodeTradeParam,
 } from '../../utils/encode';
-import { isDelegated } from './shared';
+import { encodeRouterMulticall, isDelegated, isRouterRoute } from './shared';
 import type {
-    TransactionRoute,
+    CalldataRoute,
+    RouterRoute,
     AddLiquidityEncodingParam,
     AdjustMarginEncodingParam,
     BatchPlaceScaledLimitOrderEncodingParam,
-    CancelOrderEncodingOptions,
+    CancelOrderCalldataOptions,
     CancelOrderEncodingParam,
     CrossLimitOrderEncodingParam,
     FillLimitOrderEncodingParam,
@@ -56,37 +50,21 @@ function encodeInstrumentMulticall(instrumentAddress: Address, callDatas: readon
 }
 
 function encodeRouterBatchTransaction(
-    routerAddress: Address,
-    subAccountAddress: Address,
-    traderAddress: Address,
+    route: RouterRoute,
     instrumentAddresses: readonly Address[],
     callDatas: readonly Hex[]
 ): TransactionParam {
-    return toTransactionParam(
-        routerAddress,
-        encodeFunctionData({
-            abi: CURRENT_GELATO_RELAY_ROUTER_ABI,
-            functionName: 'batchMulticall',
-            args: [subAccountAddress, traderAddress, instrumentAddresses, callDatas, false],
-        })
-    );
+    return encodeRouterMulticall(route, instrumentAddresses, callDatas);
 }
 
-/** Sends a `*For` instrument call directly, or through the router when a sub-account and router are configured. */
+/** Encodes a `*For` instrument call, with a router wrapper when requested. */
 function encodeForCallTransaction(
     instrumentAddress: Address,
-    traderAddress: Address,
     calldata: Hex,
-    { subAccountAddress, routerAddress }: TransactionRoute
+    route: Extract<CalldataRoute, { route: 'for' | 'router' | 'oneClick' }>
 ): TransactionParam {
-    if (subAccountAddress && routerAddress) {
-        return encodeRouterBatchTransaction(
-            routerAddress,
-            subAccountAddress,
-            traderAddress,
-            [instrumentAddress],
-            [calldata]
-        );
+    if (isRouterRoute(route)) {
+        return encodeRouterBatchTransaction(route, [instrumentAddress], [calldata]);
     }
 
     return toTransactionParam(instrumentAddress, calldata);
@@ -94,54 +72,53 @@ function encodeForCallTransaction(
 
 export function encodeMarketOrderTransaction(
     param: MarketOrderEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedSize = param.baseQuantity * sideSign;
     const deadline = param.userSetting.getDeadline();
-    const tradeParam: TradeParam = {
+    const tradeParam: EncodeTradeParam = {
         expiry: param.expiry,
         size: signedSize,
         amount: param.margin,
         limitTick: param.limitTick,
         deadline,
         limitStabilityFeeRatio: param.limitStabilityFeeRatio,
+        referralCode: param.referralCode,
     };
     const txArgs = encodeTradeParam(tradeParam);
 
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'tradeFor',
             args: [traderAddress, txArgs],
         });
-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
+        return encodeForCallTransaction(param.instrument.address, calldata, options);
     }
 
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'trade',
             args: [txArgs],
         })
     );
 }
 
-export function encodeLimitOrderTransaction(
-    param: LimitOrderEncodingParam,
-    options?: TransactionRoute
-): TransactionParam {
+export function encodeLimitOrderTransaction(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedSize = param.baseQuantity * sideSign;
     const deadline = param.userSetting.getDeadline();
-    const placeParam: PlaceParam = {
+    const placeParam: EncodePlaceParam = {
         expiry: param.expiry,
         size: signedSize,
         amount: param.amount,
         tick: param.tick,
         deadline,
+        referralCode: param.referralCode,
     };
     const txArgs = encodePlaceParam(placeParam);
 
@@ -149,9 +126,8 @@ export function encodeLimitOrderTransaction(
         const traderAddress = options.traderAddress;
         return encodeForCallTransaction(
             param.instrument.address,
-            traderAddress,
             encodeFunctionData({
-                abi: getABI(param.instrument.version, 'Instrument'),
+                abi: getABI(param.instrument, 'Instrument'),
                 functionName: 'placeFor',
                 args: [traderAddress, txArgs],
             }),
@@ -162,7 +138,7 @@ export function encodeLimitOrderTransaction(
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'place',
             args: [txArgs],
         })
@@ -171,9 +147,9 @@ export function encodeLimitOrderTransaction(
 
 export function encodeCancelOrderTransaction(
     param: CancelOrderEncodingParam,
-    options?: CancelOrderEncodingOptions
+    options?: CancelOrderCalldataOptions
 ): TransactionParam {
-    const { subAccountAddress, routerAddress, maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
+    const { maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
     if (!Number.isInteger(maxCancelCount) || maxCancelCount < 1 || maxCancelCount > MAX_CANCEL_ORDER_COUNT) {
         throw Errors.encoding(`maxCancelCount must be an integer between 1 and ${MAX_CANCEL_ORDER_COUNT}`);
     }
@@ -182,13 +158,13 @@ export function encodeCancelOrderTransaction(
     const useCancelFor = isDelegated(options);
     const encodeCancelFor = (traderAddress: Address, ticks: number[]) =>
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'cancelFor',
             args: [traderAddress, encodeCancel(ticks)],
         });
     const encodeDirectCancel = (ticks: number[]) =>
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'cancel',
             args: [encodeCancel(ticks)],
         });
@@ -198,7 +174,6 @@ export function encodeCancelOrderTransaction(
             const traderAddress = options.traderAddress;
             return encodeForCallTransaction(
                 param.instrument.address,
-                traderAddress,
                 encodeCancelFor(traderAddress, param.ticks),
                 options
             );
@@ -216,18 +191,16 @@ export function encodeCancelOrderTransaction(
         return encodeInstrumentMulticall(param.instrument.address, tickGroups.map(encodeDirectCancel));
     }
 
-    if (!subAccountAddress || !routerAddress) {
+    if (!isRouterRoute(options)) {
         throw Errors.validation(
-            'Agent and router addresses required for batching cancel orders in Gelato mode',
+            'Agent and router addresses required for batching delegated cancel orders',
             ErrorCode.INVALID_PARAM,
-            { subAccountAddress, routerAddress }
+            { traderAddress: options.traderAddress }
         );
     }
     const traderAddress = options.traderAddress;
     return encodeRouterBatchTransaction(
-        routerAddress,
-        subAccountAddress,
-        traderAddress,
+        options,
         tickGroups.map(() => param.instrument.address),
         tickGroups.map((ticks) => encodeCancelFor(traderAddress, ticks))
     );
@@ -235,31 +208,32 @@ export function encodeCancelOrderTransaction(
 
 export function encodeAdjustMarginTransaction(
     param: AdjustMarginEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.transferIn ? 1n : -1n;
     const deadline = param.userSetting.getDeadline();
-    const adjustParam: AdjustParam = {
+    const adjustParam: EncodeAdjustParam = {
         expiry: param.expiry,
         net: param.margin * sideSign,
         deadline,
+        referralCode: param.referralCode,
     };
     const txArgs = encodeAdjustParam(adjustParam);
 
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'tradeFor',
             args: [traderAddress, txArgs],
         });
-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
+        return encodeForCallTransaction(param.instrument.address, calldata, options);
     }
 
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'trade',
             args: [txArgs],
         })
@@ -268,42 +242,36 @@ export function encodeAdjustMarginTransaction(
 
 export function encodeBatchPlaceScaledLimitOrderTransaction(
     param: BatchPlaceScaledLimitOrderEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedTotalSize = param.baseQuantity * sideSign;
     const deadline = param.userSetting.getDeadline();
-    const batchPlaceParam: BatchPlaceParam = {
+    const batchPlaceParam: EncodeBatchPlaceParam = {
         expiry: param.expiry,
         size: signedTotalSize,
         leverage: param.leverage,
         ticks: param.ticks,
         ratios: param.ratios,
         deadline,
+        referralCode: param.referralCode,
     };
-    const txArgs = encodeBatchPlaceParam({
-        expiry: batchPlaceParam.expiry,
-        size: batchPlaceParam.size,
-        leverage: batchPlaceParam.leverage,
-        ticks: batchPlaceParam.ticks,
-        ratios: batchPlaceParam.ratios,
-        deadline: batchPlaceParam.deadline,
-    });
+    const txArgs = encodeBatchPlaceParam(batchPlaceParam);
 
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'batchPlaceFor',
             args: [traderAddress, txArgs],
         });
-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
+        return encodeForCallTransaction(param.instrument.address, calldata, options);
     }
 
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'batchPlace',
             args: [txArgs],
         })
@@ -312,9 +280,8 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
 
 export function encodeCrossLimitOrderTransaction(
     param: CrossLimitOrderEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
-    const { subAccountAddress, routerAddress } = options || {};
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedTradeSize = param.tradeSize * sideSign;
     const signedOrderSize = param.orderSize * sideSign;
@@ -326,6 +293,7 @@ export function encodeCrossLimitOrderTransaction(
         limitTick: param.tradeLimitTick,
         deadline,
         limitStabilityFeeRatio: param.limitStabilityFeeRatio,
+        referralCode: param.referralCode,
     });
     const placeArgs = encodePlaceParam({
         expiry: param.expiry,
@@ -333,44 +301,38 @@ export function encodeCrossLimitOrderTransaction(
         size: signedOrderSize,
         amount: param.orderMargin,
         deadline,
+        referralCode: param.referralCode,
     });
 
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const callDatas = [
             encodeFunctionData({
-                abi: getABI(param.instrument.version, 'Instrument'),
+                abi: getABI(param.instrument, 'Instrument'),
                 functionName: 'tradeFor',
                 args: [traderAddress, tradeArgs],
             }),
             encodeFunctionData({
-                abi: getABI(param.instrument.version, 'Instrument'),
+                abi: getABI(param.instrument, 'Instrument'),
                 functionName: 'placeFor',
                 args: [traderAddress, placeArgs],
             }),
         ];
 
-        if (subAccountAddress && routerAddress) {
-            return encodeRouterBatchTransaction(
-                routerAddress,
-                subAccountAddress,
-                traderAddress,
-                [param.instrument.address, param.instrument.address],
-                callDatas
-            );
-        }
-
-        return encodeInstrumentMulticall(param.instrument.address, callDatas);
+        const target = param.instrument.address;
+        return isRouterRoute(options)
+            ? encodeRouterBatchTransaction(options, [target, target], callDatas)
+            : encodeInstrumentMulticall(target, callDatas);
     }
 
     return encodeInstrumentMulticall(param.instrument.address, [
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'trade',
             args: [tradeArgs],
         }),
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'place',
             args: [placeArgs],
         }),
@@ -387,7 +349,7 @@ export function encodeFillLimitOrderTransaction(param: FillLimitOrderEncodingPar
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'fill',
             args: [encodeFillParam(fillParam)],
         })
@@ -396,38 +358,39 @@ export function encodeFillLimitOrderTransaction(param: FillLimitOrderEncodingPar
 
 export function encodeAddLiquidityTransaction(
     param: AddLiquidityEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const deadline = param.userSetting.getDeadline();
-    const addParam: AddParam = {
+    const addParam: EncodeAddParam = {
         expiry: param.expiry,
         tickDeltaLower: param.tickDeltaLower,
         tickDeltaUpper: param.tickDeltaUpper,
         amount: param.amount,
         limitTicks: param.limitTicks,
         deadline,
+        referralCode: param.referralCode,
     };
     const txArgs = encodeAddParam(addParam);
 
     if (isDelegated(options)) {
         const traderAddress = options.traderAddress;
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'addFor',
             args: [traderAddress, txArgs],
         });
-        return encodeForCallTransaction(param.instrument.address, traderAddress, calldata, options);
+        return encodeForCallTransaction(param.instrument.address, calldata, options);
     }
 
     return toTransactionParam(
         param.instrument.address,
-        encodeFunctionData({ abi: getABI(param.instrument.version, 'Instrument'), functionName: 'add', args: [txArgs] })
+        encodeFunctionData({ abi: getABI(param.instrument, 'Instrument'), functionName: 'add', args: [txArgs] })
     );
 }
 
 export function encodeRemoveLiquidityTransaction(
     param: RemoveLiquidityEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const deadline = param.userSetting.getDeadline();
     const removeParam: RemoveParam = {
@@ -445,17 +408,17 @@ export function encodeRemoveLiquidityTransaction(
             throw Errors.encoding('removeFor trader does not match the packed target');
         // removeFor takes no trader argument: the packed param already names the target.
         const calldata = encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'removeFor',
             args: [txArgs],
         });
-        return encodeForCallTransaction(param.instrument.address, param.traderAddress, calldata, options);
+        return encodeForCallTransaction(param.instrument.address, calldata, options);
     }
 
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'remove',
             args: [txArgs],
         })
@@ -466,7 +429,7 @@ export function encodeSettleTransaction(param: SettleEncodingParam): Transaction
     return toTransactionParam(
         param.instrument.address,
         encodeFunctionData({
-            abi: getABI(param.instrument.version, 'Instrument'),
+            abi: getABI(param.instrument, 'Instrument'),
             functionName: 'settle',
             args: [param.expiry, param.targetAddress],
         })
