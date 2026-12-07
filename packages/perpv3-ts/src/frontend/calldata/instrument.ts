@@ -18,8 +18,8 @@ import {
 } from '../../utils/encode';
 import { encodeRouterMulticall, isDelegated, isRouterRoute } from './shared';
 import type {
+    CalldataRoute,
     RouterRoute,
-    TransactionRoute,
     AddLiquidityEncodingParam,
     AdjustMarginEncodingParam,
     BatchPlaceScaledLimitOrderEncodingParam,
@@ -61,7 +61,7 @@ function encodeRouterBatchTransaction(
 function encodeForCallTransaction(
     instrumentAddress: Address,
     calldata: Hex,
-    route: Extract<TransactionRoute, { route: 'for' | 'router' | 'oneClick' }>
+    route: Extract<CalldataRoute, { route: 'for' | 'router' | 'oneClick' }>
 ): TransactionParam {
     if (isRouterRoute(route)) {
         return encodeRouterBatchTransaction(route, [instrumentAddress], [calldata]);
@@ -72,7 +72,7 @@ function encodeForCallTransaction(
 
 export function encodeMarketOrderTransaction(
     param: MarketOrderEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedSize = param.baseQuantity * sideSign;
@@ -108,10 +108,7 @@ export function encodeMarketOrderTransaction(
     );
 }
 
-export function encodeLimitOrderTransaction(
-    param: LimitOrderEncodingParam,
-    options?: TransactionRoute
-): TransactionParam {
+export function encodeLimitOrderTransaction(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedSize = param.baseQuantity * sideSign;
     const deadline = param.userSetting.getDeadline();
@@ -211,7 +208,7 @@ export function encodeCancelOrderTransaction(
 
 export function encodeAdjustMarginTransaction(
     param: AdjustMarginEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.transferIn ? 1n : -1n;
     const deadline = param.userSetting.getDeadline();
@@ -245,7 +242,7 @@ export function encodeAdjustMarginTransaction(
 
 export function encodeBatchPlaceScaledLimitOrderTransaction(
     param: BatchPlaceScaledLimitOrderEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedTotalSize = param.baseQuantity * sideSign;
@@ -283,7 +280,7 @@ export function encodeBatchPlaceScaledLimitOrderTransaction(
 
 export function encodeCrossLimitOrderTransaction(
     param: CrossLimitOrderEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const sideSign = param.side === Side.LONG ? 1n : -1n;
     const signedTradeSize = param.tradeSize * sideSign;
@@ -361,7 +358,7 @@ export function encodeFillLimitOrderTransaction(param: FillLimitOrderEncodingPar
 
 export function encodeAddLiquidityTransaction(
     param: AddLiquidityEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const deadline = param.userSetting.getDeadline();
     const addParam: EncodeAddParam = {
@@ -393,7 +390,7 @@ export function encodeAddLiquidityTransaction(
 
 export function encodeRemoveLiquidityTransaction(
     param: RemoveLiquidityEncodingParam,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const deadline = param.userSetting.getDeadline();
     const removeParam: RemoveParam = {

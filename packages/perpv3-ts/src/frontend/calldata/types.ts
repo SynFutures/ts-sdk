@@ -57,9 +57,11 @@ export type TransactionRoute =
           routerAddress?: never;
           subAccountAddress?: never;
       }
-    | RouterRoute;
+    | GelatoRouterRoute;
 
-export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number };
+export type CalldataRoute = TransactionRoute | OneClickRouterRoute;
+
+export type CancelOrderEncodingOptions = CalldataRoute & { maxCancelCount?: number };
 
 export interface InstrumentEncodingBaseParam {
     instrument: ContractDeployment;
@@ -81,7 +83,7 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
 }
 
 export interface MarketOrderEncoder {
-    encodeMarketOrder(param: MarketOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeMarketOrder(param: MarketOrderEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -98,7 +100,7 @@ export interface LimitOrderEncodingParam extends InstrumentEncodingBaseParam {
 }
 
 export interface LimitOrderEncoder {
-    encodeLimitOrder(param: LimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeLimitOrder(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -126,7 +128,7 @@ export interface AdjustMarginEncodingParam extends InstrumentEncodingBaseParam {
 }
 
 export interface AdjustMarginEncoder {
-    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -146,7 +148,7 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
 export interface BatchPlaceScaledLimitOrderEncoder {
     encodeBatchPlaceScaledLimitOrder(
         param: BatchPlaceScaledLimitOrderEncodingParam,
-        options?: TransactionRoute
+        options?: CalldataRoute
     ): TransactionParam;
 }
 
@@ -173,7 +175,7 @@ export interface CrossLimitOrderEncoder {
      * Use `route: 'oneClick'` for OneClickRouter, whose Instrument rejects handler multicalls
      * with `NotAllowedViaHandler()`.
      */
-    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -203,7 +205,7 @@ export interface AddLiquidityEncodingParam extends InstrumentEncodingBaseParam {
 }
 
 export interface AddLiquidityEncoder {
-    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -218,7 +220,7 @@ export interface RemoveLiquidityEncodingParam extends InstrumentEncodingBasePara
 }
 
 export interface RemoveLiquidityEncoder {
-    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 export interface SettleEncodingParam extends InstrumentEncodingBaseParam {
@@ -238,7 +240,7 @@ export interface DepositEncodingParam {
 }
 
 export interface DepositEncoder {
-    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: TransactionRoute): TransactionParam;
+    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -250,11 +252,7 @@ export interface WithdrawEncodingParam {
 }
 
 export interface WithdrawEncoder {
-    encodeWithdraw(
-        param: WithdrawEncodingParam,
-        gate: ContractDeployment,
-        options?: TransactionRoute
-    ): TransactionParam;
+    encodeWithdraw(param: WithdrawEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam;
 }
 
 export interface ApproveEncodingParam {

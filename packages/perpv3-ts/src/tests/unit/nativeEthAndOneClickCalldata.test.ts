@@ -6,6 +6,7 @@ import {
     contractCallEncoder,
     isGateNativeToken,
     normalizeGateTokenAddress,
+    type CalldataRoute,
     type TransactionRoute,
 } from '../../frontend';
 import { GATE_NATIVE_TOKEN_ADDRESS, ONE_CLICK_ROUTER_EXECUTE_ABI } from '../../index';
@@ -128,11 +129,11 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
         const getTokenInfo = jest.fn(async (token: string) => {
             throw new Error(`Unknown ERC-20 token ${token}`);
         });
-        const { parseTransaction } = createGateParser({
+        const { parseTransaction, parseEvent } = createGateParser({
             nativeTokenAddress: zeroAddress,
             getTokenInfo: lookup ? getTokenInfo : undefined,
         });
-        if (!parseTransaction) throw new Error('Gate transaction parser is missing');
+        if (!parseTransaction || !parseEvent) throw new Error('Gate parser is missing');
 
         const param = { tokenAddress: zeroAddress, amount: 10n ** 18n };
         const transfers = [
@@ -144,6 +145,21 @@ describe('S2: Gate native token normalization and deposit/withdraw guards', () =
             if (decoded.functionName !== functionName) throw new Error(`Expected ${functionName}`);
             await expect(parseTransaction(decoded)).resolves.toBe(
                 `${functionName}(arg: { token: ${GATE_NATIVE_TOKEN_ADDRESS.toLowerCase()}, quantity: 1 NATIVE })`
+            );
+        }
+
+        for (const eventName of ['Deposit', 'Withdraw'] as const) {
+            await expect(
+                parseEvent({
+                    eventName,
+                    args: {
+                        quote: GATE_NATIVE_TOKEN_ADDRESS,
+                        trader: traderAddress,
+                        quantity: 10n ** 18n,
+                    },
+                })
+            ).resolves.toBe(
+                `${eventName}(quote: ${GATE_NATIVE_TOKEN_ADDRESS}, trader: ${traderAddress}, quantity: 1 NATIVE)`
             );
         }
         expect(getTokenInfo).not.toHaveBeenCalled();
@@ -540,8 +556,15 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
         ]);
     });
 
-    it('preserves 1.0.1 route.route === "router" narrowing and validates route/routerType/subAccountAddress combinations strictly', () => {
-        const narrowLegacyRouter = (r: TransactionRoute): Address | undefined => {
+    it('preserves 1.0.1 TransactionRoute exclusion narrowing and validates CalldataRoute combinations strictly', () => {
+        const narrowLegacyTransactionRoute = (r: TransactionRoute): Address | null => {
+            if (r.route === 'direct' || r.route === 'for') {
+                return null;
+            }
+            const sub: Address = r.subAccountAddress;
+            return sub;
+        };
+        const narrowCalldataRoute = (r: CalldataRoute): Address | undefined => {
             if (r.route === 'router') {
                 const sub: Address = r.subAccountAddress;
                 return sub;
@@ -552,8 +575,10 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
             }
             return undefined;
         };
-        expect(narrowLegacyRouter(gelatoRoute)).toBe(subAccountAddress);
-        expect(narrowLegacyRouter(oneClickRoute)).toBeUndefined();
+        expect(narrowLegacyTransactionRoute(gelatoRoute)).toBe(subAccountAddress);
+        expect(narrowLegacyTransactionRoute({ route: 'direct' })).toBeNull();
+        expect(narrowCalldataRoute(gelatoRoute)).toBe(subAccountAddress);
+        expect(narrowCalldataRoute(oneClickRoute)).toBeUndefined();
 
         const marketParam = {
             instrument,
@@ -630,6 +655,16 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
         });
         expect(stabilityFeeBits(defaultEncoded[0])).toBe(0);
         expect(top64Bits(defaultEncoded[0])).toBe(0n);
+        const decodedDefault = decodeTradeParam(defaultEncoded);
+        expect(decodedDefault).toEqual({
+            expiry: PERP_EXPIRY,
+            size: -10n,
+            amount: 5n,
+            limitTick: -25,
+            deadline,
+        });
+        expect('limitStabilityFeeRatio' in decodedDefault).toBe(false);
+        expect('referralCode' in decodedDefault).toBe(false);
 
         const emptyRefEncoded = encodeTradeParam({
             expiry: PERP_EXPIRY,
@@ -655,13 +690,17 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
         expect(top64Bits(maxEncoded[0])).toBe(0xffff000000000000n);
         // Bits 104..191 remain zero-padded.
         expect((BigInt(maxEncoded[0]) >> 104n) & ((1n << 88n) - 1n)).toBe(0n);
-        expect(decodeTradeParam(maxEncoded)).toEqual({
+        const decodedMax = decodeTradeParam(maxEncoded);
+        expect(decodedMax).toEqual({
             expiry: PERP_EXPIRY,
             size: -10n,
             amount: 5n,
             limitTick: -25,
             deadline,
+            limitStabilityFeeRatio: 65535,
+            referralCode: DEFAULT_REFERRAL_CODE,
         });
+        expect(encodeTradeParam(decodedMax)).toEqual(maxEncoded);
     });
 
     it('preserves leading-zero bytes in referralCode across trade, place, adjust, add, and batchPlace', () => {
@@ -676,6 +715,17 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
         });
         expect(stabilityFeeBits(tradeEncoded[0])).toBe(250);
         expect(top64Bits(tradeEncoded[0])).toBe(0x0001000000000000n);
+        const decodedTrade = decodeTradeParam(tradeEncoded);
+        expect(decodedTrade).toEqual({
+            expiry: PERP_EXPIRY,
+            size: 1n,
+            amount: 1n,
+            limitTick: 10,
+            deadline,
+            limitStabilityFeeRatio: 250,
+            referralCode: ZERO_PREFIX_REFERRAL_CODE,
+        });
+        expect(encodeTradeParam(decodedTrade)).toEqual(tradeEncoded);
 
         const placeEncoded = encodePlaceParam({
             expiry: PERP_EXPIRY,
@@ -686,13 +736,16 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
             referralCode: ASCII_REFERRAL_CODE,
         });
         expect(top64Bits(placeEncoded[0])).toBe(0x4142313233343536n);
-        expect(decodePlaceParam(placeEncoded)).toEqual({
+        const decodedPlace = decodePlaceParam(placeEncoded);
+        expect(decodedPlace).toEqual({
             expiry: PERP_EXPIRY,
             size: 1n,
             amount: 2n,
             tick: -10,
             deadline,
+            referralCode: ASCII_REFERRAL_CODE,
         });
+        expect(encodePlaceParam(decodedPlace)).toEqual(placeEncoded);
 
         const adjustEncoded = encodeAdjustParam({
             expiry: PERP_EXPIRY,
@@ -713,14 +766,17 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
             referralCode: ASCII_REFERRAL_CODE,
         });
         expect(top64Bits(addEncoded[0])).toBe(0x4142313233343536n);
-        expect(decodeAddParam(addEncoded)).toEqual({
+        const decodedAdd = decodeAddParam(addEncoded);
+        expect(decodedAdd).toEqual({
             expiry: PERP_EXPIRY,
             tickDeltaLower: 50,
             tickDeltaUpper: 150,
             amount: 1000n,
             limitTicks: 42,
             deadline,
+            referralCode: ASCII_REFERRAL_CODE,
         });
+        expect(encodeAddParam(decodedAdd)).toEqual(addEncoded);
 
         const batchEncoded = encodeBatchPlaceParam({
             expiry: PERP_EXPIRY,
@@ -732,14 +788,17 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
             referralCode: DEFAULT_REFERRAL_CODE,
         });
         expect(top64Bits(batchEncoded[0])).toBe(0xffff000000000000n);
-        expect(decodeBatchPlaceParam(batchEncoded)).toEqual({
+        const decodedBatch = decodeBatchPlaceParam(batchEncoded);
+        expect(decodedBatch).toEqual({
             expiry: PERP_EXPIRY,
             size: 100n,
             leverage: 10n,
             ticks: [5, 10, 15, 20],
             ratios: [2500, 2500, 2500, 2500],
             deadline,
+            referralCode: DEFAULT_REFERRAL_CODE,
         });
+        expect(encodeBatchPlaceParam(decodedBatch)).toEqual(batchEncoded);
     });
 
     it.each([-1, 65536, 1.5, Number.NaN])('rejects invalid limitStabilityFeeRatio %s', (limitStabilityFeeRatio) => {
@@ -756,7 +815,7 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
     });
 
     it('packs a six-byte UTF-8 channel even when it occupies five UTF-16 code units', () => {
-        const [page0] = encodeTradeParam({
+        const encoded = encodeTradeParam({
             expiry: PERP_EXPIRY,
             size: 1n,
             amount: 1n,
@@ -764,7 +823,10 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
             deadline,
             referralCode: 'ABé1234',
         });
-        expect(top64Bits(page0)).toBe(0x4142c3a931323334n);
+        expect(top64Bits(encoded[0])).toBe(0x4142c3a931323334n);
+        const decoded = decodeTradeParam(encoded);
+        expect(decoded.referralCode).toBe('ABé1234');
+        expect(encodeTradeParam(decoded)).toEqual(encoded);
     });
 
     it.each(['A', 'ABé123', 'ABé12345', '123456789', '\u0100B123456', '😀123456', 'AB12345€'])(

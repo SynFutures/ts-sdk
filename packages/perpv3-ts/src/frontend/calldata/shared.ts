@@ -1,7 +1,7 @@
 import { encodeFunctionData, ethAddress, isAddress, zeroAddress, type Address, type Hex } from 'viem';
 import { CURRENT_GELATO_RELAY_ROUTER_ABI } from '../../abis';
 import { Errors, ErrorCode } from '../../types';
-import type { RouterRoute, TransactionParam, TransactionRoute } from './types';
+import type { CalldataRoute, RouterRoute, TransactionParam } from './types';
 
 export const GATE_NATIVE_TOKEN_ADDRESS = '0x1d6B1d2AD091bec4aAe6A131C92008701531FdaF' as const;
 
@@ -76,13 +76,13 @@ function validateRouterRoute(route: RouterRoute): void {
     throw Errors.encoding('Unknown transaction route');
 }
 
-export function isRouterRoute(route: TransactionRoute): route is RouterRoute {
+export function isRouterRoute(route: CalldataRoute): route is RouterRoute {
     return route.route === 'router' || route.route === 'oneClick';
 }
 
 export function isDelegated(
-    route?: TransactionRoute
-): route is Extract<TransactionRoute, { route: 'for' | 'router' | 'oneClick' }> {
+    route?: CalldataRoute
+): route is Extract<CalldataRoute, { route: 'for' | 'router' | 'oneClick' }> {
     if (!route) return false;
     if (isRouterRoute(route)) {
         validateRouterRoute(route);

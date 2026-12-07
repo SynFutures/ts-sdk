@@ -18,6 +18,7 @@ import {
     GATE_NATIVE_TOKEN_ADDRESS,
     ONE_CLICK_ROUTER_EXECUTE_ABI,
     contractCallEncoder,
+    type CalldataRoute,
     type GelatoRouterRoute,
     type OneClickRouterRoute,
     type RouterRoute,
@@ -58,7 +59,14 @@ const gelatoRoute = {
     subAccountAddress,
 } satisfies GelatoRouterRoute;
 
-function narrowTransactionRoute(r: TransactionRoute): Address | undefined {
+function narrowLegacyTransactionRoute(r: TransactionRoute): Address | null {
+    if (r.route === 'direct' || r.route === 'for') {
+        return null;
+    }
+    const sub: Address = r.subAccountAddress;
+    return sub;
+}
+function narrowCalldataRoute(r: CalldataRoute): Address | undefined {
     if (r.route === 'router') {
         const sub: Address = r.subAccountAddress;
         return sub;
@@ -69,8 +77,13 @@ function narrowTransactionRoute(r: TransactionRoute): Address | undefined {
     }
     return undefined;
 }
-if (narrowTransactionRoute(gelatoRoute) !== subAccountAddress || narrowTransactionRoute(oneClickRoute) !== undefined) {
-    throw new Error('TransactionRoute narrowing failed');
+if (
+    narrowLegacyTransactionRoute(gelatoRoute) !== subAccountAddress ||
+    narrowLegacyTransactionRoute({ route: 'direct' }) !== null ||
+    narrowCalldataRoute(gelatoRoute) !== subAccountAddress ||
+    narrowCalldataRoute(oneClickRoute) !== undefined
+) {
+    throw new Error('TransactionRoute / CalldataRoute narrowing failed');
 }
 
 const encodeRouterWithdraw = (route: RouterRoute) =>

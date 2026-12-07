@@ -11,14 +11,14 @@ import {
     isRouterRoute,
     normalizeGateTokenAddress,
 } from './shared';
-import type { TransactionRoute, DepositEncodingParam, TransactionParam, WithdrawEncodingParam } from './types';
+import type { CalldataRoute, DepositEncodingParam, TransactionParam, WithdrawEncodingParam } from './types';
 
 export { GATE_NATIVE_TOKEN_ADDRESS, isGateNativeToken, normalizeGateTokenAddress };
 
 export function encodeDepositTransaction(
     param: DepositEncodingParam,
     gate: ContractDeployment,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const gateAddr = gate.address;
     const { tokenAddress, isNativeToken } = normalizeGateTokenAddress(param.tokenAddress);
@@ -65,7 +65,7 @@ export function encodeDepositTransaction(
 export function encodeWithdrawTransaction(
     param: WithdrawEncodingParam,
     gate: ContractDeployment,
-    options?: TransactionRoute
+    options?: CalldataRoute
 ): TransactionParam {
     const gateAddr = gate.address;
     const { tokenAddress } = normalizeGateTokenAddress(param.tokenAddress);

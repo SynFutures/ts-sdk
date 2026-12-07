@@ -196,10 +196,13 @@ export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRE
                         trader: Address;
                         quantity: bigint;
                     };
+                    const formattedQuantity = isNative(quote, deps)
+                        ? `${formatUnitsSafe(quantity, 18)} NATIVE`
+                        : await formatTokenAmount(quantity, quote, deps);
                     return `Deposit(quote: ${await formatAddress(quote, deps)}, trader: ${await formatAddress(
                         trader,
                         deps
-                    )}, quantity: ${await formatTokenAmount(quantity, quote, deps)})`;
+                    )}, quantity: ${formattedQuantity})`;
                 }
                 case 'Withdraw': {
                     const { quote, trader, quantity } = args as {
@@ -207,10 +210,13 @@ export function createGateParser(deps?: ParserDeps): ContractParser<typeof CURRE
                         trader: Address;
                         quantity: bigint;
                     };
+                    const formattedQuantity = isNative(quote, deps)
+                        ? `${formatUnitsSafe(quantity, 18)} NATIVE`
+                        : await formatTokenAmount(quantity, quote, deps);
                     return `Withdraw(quote: ${await formatAddress(quote, deps)}, trader: ${await formatAddress(
                         trader,
                         deps
-                    )}, quantity: ${await formatTokenAmount(quantity, quote, deps)})`;
+                    )}, quantity: ${formattedQuantity})`;
                 }
                 case 'Gather':
                 case 'Scatter': {

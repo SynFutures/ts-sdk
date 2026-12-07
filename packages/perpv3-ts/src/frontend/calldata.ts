@@ -14,7 +14,7 @@ import {
 } from './calldata/instrument';
 import { encodeApproveTransaction, encodePermitTransaction } from './calldata/token';
 import type {
-    TransactionRoute,
+    CalldataRoute,
     AddLiquidityEncodingParam,
     AdjustMarginEncodingParam,
     SignedPermit,
@@ -37,11 +37,11 @@ import type {
 export * from './calldata/types';
 
 export class ContractCallEncoder implements IContractCallEncoder {
-    encodeMarketOrder(param: MarketOrderEncodingParam, options?: TransactionRoute): TransactionParam {
+    encodeMarketOrder(param: MarketOrderEncodingParam, options?: CalldataRoute): TransactionParam {
         return encodeMarketOrderTransaction(param, options);
     }
 
-    encodeLimitOrder(param: LimitOrderEncodingParam, options?: TransactionRoute): TransactionParam {
+    encodeLimitOrder(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam {
         return encodeLimitOrderTransaction(param, options);
     }
 
@@ -49,18 +49,18 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeCancelOrderTransaction(param, options);
     }
 
-    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: TransactionRoute): TransactionParam {
+    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: CalldataRoute): TransactionParam {
         return encodeAdjustMarginTransaction(param, options);
     }
 
     encodeBatchPlaceScaledLimitOrder(
         param: BatchPlaceScaledLimitOrderEncodingParam,
-        options?: TransactionRoute
+        options?: CalldataRoute
     ): TransactionParam {
         return encodeBatchPlaceScaledLimitOrderTransaction(param, options);
     }
 
-    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: TransactionRoute): TransactionParam {
+    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: CalldataRoute): TransactionParam {
         return encodeCrossLimitOrderTransaction(param, options);
     }
 
@@ -68,11 +68,11 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeFillLimitOrderTransaction(param);
     }
 
-    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: TransactionRoute): TransactionParam {
+    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: CalldataRoute): TransactionParam {
         return encodeAddLiquidityTransaction(param, options);
     }
 
-    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: TransactionRoute): TransactionParam {
+    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: CalldataRoute): TransactionParam {
         return encodeRemoveLiquidityTransaction(param, options);
     }
 
@@ -80,15 +80,11 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeSettleTransaction(param);
     }
 
-    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: TransactionRoute): TransactionParam {
+    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam {
         return encodeDepositTransaction(param, gate, options);
     }
 
-    encodeWithdraw(
-        param: WithdrawEncodingParam,
-        gate: ContractDeployment,
-        options?: TransactionRoute
-    ): TransactionParam {
+    encodeWithdraw(param: WithdrawEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam {
         return encodeWithdrawTransaction(param, gate, options);
     }
 

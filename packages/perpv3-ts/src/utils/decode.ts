@@ -1,22 +1,14 @@
-import { Address, padHex, toHex } from 'viem';
+import { Address, bytesToString, padHex, toHex } from 'viem';
 import { EMPTY_TICK, MAX_INT_24, ONE } from '../constants';
 import { asInt24, asInt128 } from '../math';
-import {
-    Errors,
-    MAX_CANCEL_ORDER_COUNT,
-    type AddParam,
-    type BatchPlaceParam,
-    type FillParam,
-    type PlaceParam,
-    type RemoveParam,
-    type TradeParam,
-} from '../types';
+import { Errors, MAX_CANCEL_ORDER_COUNT, type FillParam, type RemoveParam } from '../types';
+import type { EncodeAddParam, EncodeBatchPlaceParam, EncodePlaceParam, EncodeTradeParam } from './encode';
 
 // ============================================================================
 // Exported Functions
 // ============================================================================
 
-export function decodeTradeParam(args: readonly string[]): TradeParam {
+export function decodeTradeParam(args: readonly string[]): EncodeTradeParam {
     const fields = decodeParamForTradeAndPlace(args);
     return { ...fields, amount: asInt128(fields.amount) };
 }
@@ -37,7 +29,7 @@ export function decodeParamForDepositAndWithdraw(arg: string): { token: string; 
     return { quantity, token };
 }
 
-export function decodeAddParam(args: readonly string[]): AddParam {
+export function decodeAddParam(args: readonly string[]): EncodeAddParam {
     if (args.length !== 2) {
         throw Errors.encoding('invalid args length for add', { args });
     }
@@ -48,6 +40,7 @@ export function decodeAddParam(args: readonly string[]): AddParam {
     const expiry = pickNumber(value1, offset, (offset += EXPIRY_LENGTH));
     const limitTicks = Number(pickBigInt(value1, offset, (offset += LIMIT_TICKS_LENGTH)));
     const deadline = pickNumber(value1, offset, offset + DEADLINE_LENGTH);
+    const referralCode = decodeReferralBits(value1);
 
     offset = 0;
     const value2 = bytes32ToBigInt(arg2);
@@ -62,6 +55,7 @@ export function decodeAddParam(args: readonly string[]): AddParam {
         tickDeltaUpper,
         expiry,
         deadline,
+        ...(referralCode !== undefined ? { referralCode } : {}),
     };
 }
 
@@ -86,7 +80,7 @@ export function decodeRemoveParam(args: readonly string[]): RemoveParam {
     return { tickUpper, tickLower, target: target as Address, expiry, limitTicks, deadline };
 }
 
-export function decodePlaceParam(args: readonly string[]): PlaceParam {
+export function decodePlaceParam(args: readonly string[]): EncodePlaceParam {
     const result = decodeParamForTradeAndPlace(args);
     return {
         expiry: result.expiry,
@@ -94,10 +88,11 @@ export function decodePlaceParam(args: readonly string[]): PlaceParam {
         amount: result.amount,
         tick: result.limitTick,
         deadline: result.deadline,
+        ...(result.referralCode !== undefined ? { referralCode: result.referralCode } : {}),
     };
 }
 
-export function decodeBatchPlaceParam(args: readonly string[]): BatchPlaceParam {
+export function decodeBatchPlaceParam(args: readonly string[]): EncodeBatchPlaceParam {
     if (args.length !== 3) {
         throw Errors.encoding('invalid args length for place', { args });
     }
@@ -117,6 +112,7 @@ export function decodeBatchPlaceParam(args: readonly string[]): BatchPlaceParam 
         ticks.push(tick);
         ratios.push(ratio);
     }
+    const referralCode = decodeReferralBits(value1);
 
     offset = 0;
     const value2 = bytes32ToBigInt(arg2);
@@ -133,7 +129,15 @@ export function decodeBatchPlaceParam(args: readonly string[]): BatchPlaceParam 
     const leverage = pickBigInt(value3, offset, (offset += LEVERAGE_LENGTH));
     const size = asInt128(pickBigInt(value3, offset, offset + SIZE_LENGTH));
 
-    return { expiry, ticks, ratios, size, leverage, deadline };
+    return {
+        expiry,
+        ticks,
+        ratios,
+        size,
+        leverage,
+        deadline,
+        ...(referralCode !== undefined ? { referralCode } : {}),
+    };
 }
 
 export function decodeFillParam(arg: string): FillParam {
@@ -178,6 +182,9 @@ const AMOUNT_LENGTH = 128;
 const QUANTITY_LENGTH = 96;
 const ADDRESS_LENGTH = 160;
 const DEADLINE_LENGTH = 32;
+const LIMIT_STABILITY_FEE_RATIO_LENGTH = 16;
+const REFERRAL_CODE_OFFSET = 192;
+const REFERRAL_CODE_LENGTH = 64;
 const RATIO_LENGTH = 16;
 const LEVERAGE_LENGTH = 128;
 
@@ -203,7 +210,21 @@ function pickAddress(value: bigint, from: number, to: number): string {
     return padHex(toHex(pickBigInt(value, from, to)), { size: 20 });
 }
 
-function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
+function decodeReferralBits(value: bigint): string | undefined {
+    const packed = pickBigInt(value, REFERRAL_CODE_OFFSET, REFERRAL_CODE_OFFSET + REFERRAL_CODE_LENGTH);
+    if (packed === 0n) {
+        return undefined;
+    }
+    const platform = Number((packed >> 56n) & 0xffn);
+    const wallet = Number((packed >> 48n) & 0xffn);
+    const channelBytes = new Uint8Array(6);
+    for (let i = 0; i < 6; i++) {
+        channelBytes[i] = Number((packed >> BigInt((5 - i) * 8)) & 0xffn);
+    }
+    return String.fromCharCode(platform, wallet) + bytesToString(channelBytes);
+}
+
+function decodeParamForTradeAndPlace(args: readonly string[]): EncodeTradeParam {
     if (args.length !== 2) {
         throw Errors.encoding('invalid args length for trade and place', { args });
     }
@@ -213,12 +234,22 @@ function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
     const value1 = bytes32ToBigInt(arg1);
     const expiry = pickNumber(value1, offset, (offset += EXPIRY_LENGTH));
     const limitTick = asInt24(pickNumber(value1, offset, (offset += TICK_LENGTH)));
-    const deadline = pickNumber(value1, offset, offset + DEADLINE_LENGTH);
+    const deadline = pickNumber(value1, offset, (offset += DEADLINE_LENGTH));
+    const limitStabilityFeeRatio = pickNumber(value1, offset, offset + LIMIT_STABILITY_FEE_RATIO_LENGTH);
+    const referralCode = decodeReferralBits(value1);
 
     offset = 0;
     const value2 = bytes32ToBigInt(arg2);
     const amount = pickBigInt(value2, offset, (offset += AMOUNT_LENGTH));
     const size = asInt128(pickBigInt(value2, offset, offset + SIZE_LENGTH));
 
-    return { expiry, size, amount, limitTick, deadline };
+    return {
+        expiry,
+        size,
+        amount,
+        limitTick,
+        deadline,
+        ...(limitStabilityFeeRatio !== 0 ? { limitStabilityFeeRatio } : {}),
+        ...(referralCode !== undefined ? { referralCode } : {}),
+    };
 }
