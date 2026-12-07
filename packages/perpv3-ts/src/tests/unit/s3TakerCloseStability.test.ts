@@ -1057,6 +1057,44 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         }
     });
 
+    it('keeps the final automatic IMR top-up safe at the permitted Base fee with unrealized profit', () => {
+        const mark = 100n * WAD;
+        const snapshot = buildSnapshot({
+            markPrice: mark,
+            benchmarkPrice: mark,
+            ammSqrtPX96: wadToSqrtX96(mark),
+            position: new Position(20n * WAD, 2n * WAD, 150n * WAD, 0n, 0n),
+            stabilityFeeRatioParam: packStabilityFeeParam(0, 0, 4, 0),
+            decimals: 6,
+        });
+        const quote = buildQuotation(snapshot, WAD, { entryNotional: mark });
+        const settings = new UserSetting({ leverageWad: 10n * WAD, slippageBps: 0, deadlineSeconds: 600 });
+        const opts = { limitTick: Number(MAX_INT_24), limitStabilityFeeRatio: 50 };
+        const [param, initial] = new TradeInput(TRADER, WAD, Side.LONG, undefined, opts).simulate(
+            snapshot,
+            quote,
+            settings
+        );
+        expect(initial.marginAdjusted).toBe(true);
+        const boundaryQuote = buildQuotation(snapshot, WAD, {
+            entryNotional: mark,
+            sqrtPostFairPX96: wadToSqrtX96((mark * 1125n) / 1000n),
+        });
+        expect(snapshot.evaluateTradeStabilityFee(boundaryQuote, opts).stabilityFeeRatio).toBe(50);
+        const strict = new UserSetting({
+            leverageWad: 10n * WAD,
+            slippageBps: 0,
+            deadlineSeconds: 600,
+            strictMode: true,
+        });
+        const [replayed, simulation] = new TradeInput(TRADER, WAD, Side.LONG, param.amount, {
+            ...opts,
+            limitTick: param.limitTick,
+        }).simulate(snapshot, boundaryQuote, strict);
+        expect(replayed.amount).toBe(param.amount);
+        expect(simulation.postPosition.isImrSafe(snapshot.amm, 1000, true, mark)).toBe(true);
+    });
+
     it('budgets bounded buy fee at limitTick even without extra stability fee, honors cap on no-limit, advances amm.timestamp, and bounds tiny Base legacy fees', () => {
         const benchmark = 100n * WAD;
         const snapshot = buildSnapshot({

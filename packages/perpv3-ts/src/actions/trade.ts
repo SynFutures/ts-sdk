@@ -189,6 +189,7 @@ export class TradeInput {
         // Step 4: Calculate required margin delta (positive = deposit rounded up via LibAccount.pullMargin, negative = withdraw)
         let marginDelta: bigint;
         let marginAdjusted = false;
+        let feeReserve = ZERO;
         if (this.margin !== undefined) {
             if (this.margin > ZERO) {
                 const pulled = instrumentSetting.roundUpMarginPull(this.margin);
@@ -246,6 +247,7 @@ export class TradeInput {
                     wmulUp(worstNotional, ratioToWad(tradingFeeRatio + protocolFeeRatio + worstStabilityFeeRatio))
                 );
             }
+            feeReserve = sizingFee - totalFee;
             const rawMargin = currentPosition.marginForTargetLeverage(
                 updatedAmm,
                 tradeParam,
@@ -289,11 +291,14 @@ export class TradeInput {
 
         if (!isPositionClosed) {
             if (isFlipped || isIncreased) {
-                if (!postPosition.isImrSafe(updatedAmm, instrumentSetting.imr, true, markPrice)) {
+                // IMR excludes positive unrealized PnL. Check it after reserving the permitted fill fees.
+                const marginCheckPosition =
+                    feeReserve === ZERO ? postPosition : postPosition.withBalanceDelta(-feeReserve);
+                if (!marginCheckPosition.isImrSafe(updatedAmm, instrumentSetting.imr, true, markPrice)) {
                     if (userSetting.strictMode) {
                         throw Errors.simulation('Exceed max leverage', ErrorCode.SIMULATION_FAILED);
                     }
-                    const additionalMargin = postPosition.additionMarginToIMRSafe(
+                    const additionalMargin = marginCheckPosition.additionMarginToIMRSafe(
                         updatedAmm,
                         instrumentSetting.imr,
                         true,
