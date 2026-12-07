@@ -8,8 +8,9 @@
 
 - **Aligned limit order prices.** `tickToWad` and `wadToTick` follow contract rounding for sizing. Both SDK alignment methods return `tickToDisplayWad(alignedTick)`, so a tick such as 1 survives conversion through a price-based batch at AMM tick 0. At `MAX_TICK` (443636), the display value is capped at `MAX_PRICE_WAD`. That price maps to `MAX_TICK - 1`, and adding another wei exceeds the contract's WAD bound.
 - **LP add.** `Liquidity.add` validates deltas against the IMR minimum and the `16096` cap before it floors the lower edge and ceils the upper edge to range spacing. The aligned edge is the furthest delta that can reach that edge. Cap each delta, replay the contract's alignment, and reject an unreachable range with `AddInvalidTickDelta`. At AMM tick 3, upper tick 16100 requires calldata delta 16096 because tick 16099 rounds to 16100. A distance below the minimum cannot reach the same edge with a larger delta.
-- **LP remove.** The observer returns zero when the oracle read fails. Reject a nonpositive mark before updating funding, then realize the existing position's funding and social loss before combining it with the range position. Keep the signed `Range.toPosition` math and forward-check the minimum margin against both asymmetric range edges.
-- **Scaled limit orders.** Validate mark availability and all raw `uint128` margins before per-level placement. Size each order with half-up `wmulInt` and apply the same rounding in reverse to find `minBase`. Unfilled orders occupy their tick's current nonce. Filled, unclaimed orders still use one of the 30 account slots. Successful placements reserve their tick for the rest of the batch, and `batchPlaceParam` preserves the submitted ticks and ratios.
+- **LP remove.** The observer returns zero when the oracle read fails. Reject a nonpositive mark before updating funding strictly for perpetuals (`snapshot.expiry === PERP_EXPIRY`, matching `Liquidity.sol:114-117`), allowing dated-future removals to proceed when `markPrice === 0n`, then realize the existing position's funding and social loss before combining it with the range position. Keep the signed `Range.toPosition` math and forward-check the minimum margin against both asymmetric range edges.
+- **Scaled limit orders.** Validate mark availability, `int128` total size (`MIN_INT_128 <= signedTotalSize <= MAX_INT_128`), and all raw `uint128` margins before per-level placement. Size each order with half-up `wmulInt` and apply the same rounding in reverse to find `minBase`. Because `Observer._buildPortfolio` reports aggregate `pearl.taken` across all makers at the current nonce, only release an unclaimed `oid`'s tick when optional `options.pearlNonces` proves the tick's current pearl nonce has advanced past `oid.nonce` (defaulting conservatively to occupied when omitted), while all unclaimed `oids` still count toward the 30-slot `OrderFull` cap. Successful placements reserve their tick for the rest of the batch, and `batchPlaceParam` preserves the submitted ticks and ratios.
+- **Depth chart boundaries (`packages/perpv3-ts/src/frontend/chart.ts`).** Use `tickToDisplayWad` for the default `minPriceDelta` round-trip in `getDepthRangeDataByLiquidityDetails` so initialized boundary ticks (such as `amm.tick = 49` with `tids = [-100, 50]`) retain ask/bid depth without shifting down by 1 tick, while keeping contract-exact `tickToWad` for on-chain sizing.
 
 The Round 1 edits in `setting.ts` cover one import and two display-price assignments only. The current PR #67 branch also changes the adjacent tick-selection lines in `alignLimitOrderTargetPrice`. A three-way merge reproduces a conflict in that method. The combined method keeps PR #67's tick selection and calls `tickToDisplayWad` on the result. The branch already shares the trade fixture with PR #67. At tick 0, the combined fixture uses exact WAD and PR #67's zero stability fee.
 
@@ -91,6 +92,34 @@ index bc345b7..3f983c6 100644
 +}
 +
  export function wadToTick(priceWad: bigint): number {
+diff --git a/packages/perpv3-ts/src/frontend/chart.ts b/packages/perpv3-ts/src/frontend/chart.ts
+index 0ef2030..483f140 100644
+--- a/packages/perpv3-ts/src/frontend/chart.ts
++++ b/packages/perpv3-ts/src/frontend/chart.ts
+@@ -1,3 +1,3 @@
+ import { formatUnits } from 'viem';
+-import { wadToTick, tickToWad } from '../math';
++import { wadToTick, tickToDisplayWad, tickToWad } from '../math';
+ import { buildDepthLevels } from '../utils/depth';
+@@ -29,5 +29,6 @@ export function getDepthRangeDataByLiquidityDetails(
+     const bnMin = (left: bigint, right: bigint): bigint => (left > right ? right : left);
++    const ammDisplayPrice = tickToDisplayWad(liquidityDetails.amm.tick);
+     const minPriceDelta = bnMin(
+-        tickToWad(Number(maxTick)) - tickToWad(liquidityDetails.amm.tick),
+-        tickToWad(liquidityDetails.amm.tick) - tickToWad(minTick)
++        tickToDisplayWad(Number(maxTick)) - ammDisplayPrice,
++        ammDisplayPrice - tickToDisplayWad(minTick)
+     );
+@@ -35,3 +36,3 @@ export function getDepthRangeDataByLiquidityDetails(
+         ? wadToTick(upperPrice) - liquidityDetails.amm.tick
+-        : wadToTick(tickToWad(liquidityDetails.amm.tick) + minPriceDelta) - liquidityDetails.amm.tick;
++        : wadToTick(ammDisplayPrice + minPriceDelta) - liquidityDetails.amm.tick;
+     const rightLength = Number((tickToWad(rightTickDelta) / 10n ** 14n / BigInt(stepRatio)).toString());
+@@ -50,3 +51,3 @@ export function getDepthRangeDataByLiquidityDetails(
+         ? liquidityDetails.amm.tick - wadToTick(lowerPrice)
+-        : liquidityDetails.amm.tick - wadToTick(tickToWad(liquidityDetails.amm.tick) - minPriceDelta);
++        : liquidityDetails.amm.tick - wadToTick(ammDisplayPrice - minPriceDelta);
+     const leftLength = Number((tickToWad(leftTickDelta) / 10n ** 14n / BigInt(stepRatio)).toString());
 diff --git a/packages/perpv3-ts/src/types/setting.ts b/packages/perpv3-ts/src/types/setting.ts
 index 1fd7ed1..f9fb405 100644
 --- a/packages/perpv3-ts/src/types/setting.ts
@@ -200,8 +229,8 @@ index c4f1d75..3013725 100644
 -        const rangeWithTicks = foundRange;
 -        const removedPosition = rangeWithTicks.toPosition(amm);
 -        const postPosition = Position.combine(amm, removedPosition, portfolio.position).position;
-+        // Liquidity.remove reads the oracle directly before updating perpetual funding.
-+        if (snapshot.priceData.markPrice <= ZERO) {
++        // Liquidity.remove only reads the oracle and updates funding for perpetuals (Liquidity.sol:114-117).
++        if (snapshot.expiry === PERP_EXPIRY && snapshot.priceData.markPrice <= ZERO) {
 +            throw Errors.simulation('Mark price unavailable', ErrorCode.MISSING_MARK_PRICE);
 +        }
 +        const updatedAmm = snapshot.updateAmmFundingIndex();
@@ -253,7 +282,7 @@ diff --git a/packages/perpv3-ts/src/actions/scaledLimitOrder.ts b/packages/perpv
 index 46e4cb1..92b4c85 100644
 --- a/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
 +++ b/packages/perpv3-ts/src/actions/scaledLimitOrder.ts
-@@ -56,9 +92,56 @@ export class ScaledLimitOrderInput {
+@@ -56,9 +119,67 @@ export class ScaledLimitOrderInput {
 
 -        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
 +        // Instrument.batchPlace checks _onlyPlaceNotPaused(), onlyTradeable(expiry), and amm.status != DORMANT upfront
@@ -270,6 +299,11 @@ index 46e4cb1..92b4c85 100644
 +        const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
          const minOrderSizes = alignedTicks.map((tick) => instrumentSetting.minOrderSizeAtTick(tick));
 +        const signedTotalSize = this.baseQuantity * BigInt(sideSign(this.side));
++        if (signedTotalSize < MIN_INT_128 || signedTotalSize > MAX_INT_128) {
++            throw Errors.validation('Batch order total size exceeds int128', ErrorCode.OVERFLOW, {
++                size: signedTotalSize.toString(),
++            });
++        }
 
          // Determine ratios based on size distribution
 -        // For RANDOM distribution, fallback to FLAT if sizes violate minimum constraints
@@ -307,13 +341,19 @@ index 46e4cb1..92b4c85 100644
 +        const imrWad = ratioToWad(instrumentSetting.imr);
 +        const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
 +
-+        // A fully taken order belongs to a previous pearl nonce and still consumes a portfolio slot.
-+        const occupiedTicks = new Set(
-+            snapshot.getAvailableOrders().map(({ orderId }) => Order.unpackKey(orderId).tick)
-+        );
++        // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
++        // so only release a tick when the current pearl nonce is known to have advanced past `oid.nonce`.
++        const occupiedTicks = new Set<number>();
++        for (const oid of snapshot.portfolio.oids) {
++            const { tick, nonce } = Order.unpackKey(oid);
++            const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
++            if (currentNonce === undefined || currentNonce === nonce) {
++                occupiedTicks.add(tick);
++            }
++        }
 +        let orderCount = snapshot.portfolio.oids.length;
 
-@@ -94,9 +251,9 @@ export class ScaledLimitOrderInput {
+@@ -94,9 +289,9 @@ export class ScaledLimitOrderInput {
 
 -        // floor(total * ratio / RATIO_BASE) must reach the minimum at each level.
 -        const minBase = minOrderSizes.reduce(
@@ -358,3 +398,4 @@ index 46e4cb1..92b4c85 100644
 
 - `2026-12-06 19:58` — **User / Coordinator requirement**: Scoped `S4` to `fix/maker-range-scaled-and-math` in `SynFutures/ts-sdk` covering `Range` / `AddInput` / `RemoveInput` (`updateAmmFundingIndex`, asymmetric `Range.minMargin` verified through forward `entryDelta` after quote-decimal rounding, `AddTrivial`, `TICK_DELTA_MAX = 16096`, `RangeOccupied` / `RangeFull = 30`, `RemoveInput` funding/socialLoss realization, signed `wmulInt` without `- 1n`), `ScaledLimitOrderInput` (`Broker.sol` `wmul` sizing, no mark-price buffer, duplicate-tick / `OrderFull = 30` sequential evolution, exact `batchPlaceParam` payload), and `math.ts` (`sqrtX96ToWad` / `wadToSqrtX96` / `sqrtX96ToTick` vs display helpers).
 - `2026-12-06 21:17–21:39` — **Verified implementation & Draft PR**: Implemented all 3 `S4` items in `/Users/long/Git/synfutures/.worktrees/perp-s4-maker-range-scaled`, verified unit + Anvil devnet + tarball consumer checks, committed `f28a1c48c0ab09ecf9038ade930eb4a564086e55`, and opened Draft [PR #69](https://github.com/SynFutures/ts-sdk/pull/69).
+- `2026-12-07 08:54–08:58` — **Tier 1 Round 2 fixes**: Addressed all 3 `[P2]` findings + 1 `[P3]` item from review `#6211362276` (pearl-nonce-based `OrderOccupied` gating via optional `options.pearlNonces` instead of aggregate `ordersTaken`, perpetual-only `markPrice <= 0n` check in `RemoveInput.simulate` with dated-future zero-mark test, `tickToDisplayWad` boundary preservation in `getDepthRangeDataByLiquidityDetails`, and upfront `int128` `signedTotalSize` check).

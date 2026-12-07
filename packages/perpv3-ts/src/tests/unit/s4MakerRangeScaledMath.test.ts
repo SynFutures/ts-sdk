@@ -1,6 +1,7 @@
 import { zeroAddress, type Address } from 'viem';
 import { AddInput, RemoveInput } from '../../actions/range';
 import { BatchOrderSizeDistribution, ScaledLimitOrderInput } from '../../actions/scaledLimitOrder';
+import { getDepthRangeDataByLiquidityDetails } from '../../frontend/chart';
 import { MAX_SQRT_RATIO, MAX_TICK, MAX_UINT_128, MIN_SQRT_RATIO, MIN_TICK, Q96, WAD } from '../../constants';
 import {
     abs,
@@ -460,6 +461,24 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
             })
         );
         expect(updateFunding).not.toHaveBeenCalled();
+
+        // Dated futures (expiry !== PERP_EXPIRY) do not read markPrice in Liquidity.remove (Liquidity.sol:114-117)
+        const datedZeroMark = buildS4Snapshot({
+            expiry: 1_800_000_000,
+            markPrice: 0n,
+            blockTimestamp: 1_700_000_000 + 8 * 3600,
+            portfolio: {
+                ...PairSnapshot.emptyPortfolio(),
+                rids: [Range.packKey(-1000, 1000)],
+                ranges: [new Range(50n * WAD, 0n, 10n * WAD, Q96, -1000, 1000)],
+            },
+        });
+        const [datedRemoveParam, datedRemoveSim] = new RemoveInput(TRADER, -1000, 1000).simulate(
+            datedZeroMark,
+            userSetting
+        );
+        expect(datedRemoveParam.expiry).toBe(1_800_000_000);
+        expect(datedRemoveSim.postPosition.balance).toBe(10n * WAD);
     });
 });
 
@@ -576,7 +595,9 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         expect(dupResult.batchPlaceParam.ticks).toEqual([-20, -20, -10]);
         expect(dupResult.batchPlaceParam.ratios).toEqual([3333, 3333, 3334]);
 
-        // 2. One filled order frees its tick while all 29 orders still count toward capacity.
+        // 2. Without pearlNonces, an unclaimed order stays conservatively occupied even when aggregate ordersTaken >= order.size
+        //    (Observer._buildPortfolio reports aggregate pearl.taken across all makers on the same nonce).
+        //    Passing pearlNonces with an advanced nonce releases the tick while all 29 oids still count toward OrderFull (30).
         const nearFullSnapshot = dupSnapshot.with({
             portfolio: {
                 ...PairSnapshot.emptyPortfolio(),
@@ -585,17 +606,47 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
                 ordersTaken: existing29Orders.map((order, index) => (index === 0 ? order.size : 0n)),
             },
         });
-        const nearFullResult = new ScaledLimitOrderInput(
+        const reusedTick = existing29Orders[0].tick;
+        const conservativeResult = new ScaledLimitOrderInput(
             TRADER,
             Side.LONG,
             6n * WAD,
-            { ticks: [existing29Orders[0].tick, -10] },
+            { ticks: [reusedTick, -10] },
             BatchOrderSizeDistribution.FLAT
         ).simulate(nearFullSnapshot, setting);
+        expect(conservativeResult.orders[0]).toBeNull();
+        expect(conservativeResult.orders[1]?.param.tick).toBe(-10);
+        expect(conservativeResult.failures).toEqual([
+            expect.objectContaining({
+                index: 0,
+                tick: reusedTick,
+                reason: expect.stringContaining('OrderOccupied'),
+            }),
+        ]);
 
-        expect(nearFullResult.orders[0]?.param.tick).toBe(existing29Orders[0].tick);
-        expect(nearFullResult.orders[1]).toBeNull();
-        expect(nearFullResult.failures).toEqual([
+        // Same pearl nonce (1) with aggregate ordersTaken >= order.size MUST still fail OrderOccupied
+        const sameNonceResult = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            6n * WAD,
+            { ticks: [reusedTick, -10] },
+            BatchOrderSizeDistribution.FLAT
+        ).simulate(nearFullSnapshot, setting, { pearlNonces: { [reusedTick]: 1 } });
+        expect(sameNonceResult.orders[0]).toBeNull();
+        expect(sameNonceResult.failures[0]?.reason).toContain('OrderOccupied');
+
+        // Advanced pearl nonce (2 != 1) frees the tick while all 29 unclaimed oids still consume 29/30 slots -> level 1 hits OrderFull
+        const advancedNonceResult = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            6n * WAD,
+            { ticks: [reusedTick, -10] },
+            BatchOrderSizeDistribution.FLAT
+        ).simulate(nearFullSnapshot, setting, { pearlNonces: new Map([[reusedTick, 2]]) });
+
+        expect(advancedNonceResult.orders[0]?.param.tick).toBe(reusedTick);
+        expect(advancedNonceResult.orders[1]).toBeNull();
+        expect(advancedNonceResult.failures).toEqual([
             expect.objectContaining({
                 index: 1,
                 tick: -10,
@@ -693,5 +744,55 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
 
         expect(failsMinimum(minBase)).toBe(false);
         expect(failsMinimum(minBase - 1n)).toBe(true);
+    });
+
+    it('rejects signedTotalSize exceeding int128 upfront before previewing levels', () => {
+        const snapshot = buildS4Snapshot({ ammTick: 0, orderSpacing: 5, decimals: 18 });
+        const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const maxInt128 = (1n << 127n) - 1n;
+
+        expect(() =>
+            new ScaledLimitOrderInput(
+                TRADER,
+                Side.LONG,
+                maxInt128 + 1n,
+                { ticks: [-10, -5] },
+                BatchOrderSizeDistribution.FLAT
+            ).simulate(snapshot, userSetting)
+        ).toThrow(
+            expect.objectContaining({
+                name: 'ValidationError',
+                code: ErrorCode.OVERFLOW,
+                message: 'Batch order total size exceeds int128',
+            })
+        );
+    });
+
+    it('preserves ask/bid depth at tick-derived boundaries in getDepthRangeDataByLiquidityDetails', () => {
+        const ammTick = 49;
+        const depth = getDepthRangeDataByLiquidityDetails(
+            {
+                amm: { sqrtPX96: tickToSqrtX96(ammTick), tick: ammTick, liquidity: 1_000_000n * WAD },
+                tids: [-100, 50],
+                pearls: [
+                    { liquidityNet: 0n, left: 0n },
+                    { liquidityNet: 0n, left: -2n * WAD },
+                ],
+                tick2Pearl: new Map([
+                    [-100, { liquidityNet: 0n, left: 0n }],
+                    [50, { liquidityNet: 0n, left: -2n * WAD }],
+                ]),
+                blockInfo: { height: 1, timestamp: 1 },
+                length: 10,
+                size: 1,
+                stepRatio: 1,
+                tickDelta: 150,
+            },
+            1,
+            1
+        );
+
+        expect(depth.right.map((level) => level.tick)).toEqual([50]);
+        expect(depth.left.map((level) => level.tick)).toEqual([48]);
     });
 });

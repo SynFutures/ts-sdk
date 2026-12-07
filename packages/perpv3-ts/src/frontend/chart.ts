@@ -1,5 +1,5 @@
 import { formatUnits } from 'viem';
-import { wadToTick, tickToWad } from '../math';
+import { wadToTick, tickToDisplayWad, tickToWad } from '../math';
 import { buildDepthLevels } from '../utils/depth';
 import { MinimalPearl } from '../types';
 import { DEFAULT_DECIMALS } from '../utils/format';
@@ -27,13 +27,14 @@ export function getDepthRangeDataByLiquidityDetails(
     const maxTick = Math.max(...liquidityDetails.tids);
     const minTick = Math.min(...liquidityDetails.tids);
     const bnMin = (left: bigint, right: bigint): bigint => (left > right ? right : left);
+    const ammDisplayPrice = tickToDisplayWad(liquidityDetails.amm.tick);
     const minPriceDelta = bnMin(
-        tickToWad(Number(maxTick)) - tickToWad(liquidityDetails.amm.tick),
-        tickToWad(liquidityDetails.amm.tick) - tickToWad(minTick)
+        tickToDisplayWad(Number(maxTick)) - ammDisplayPrice,
+        ammDisplayPrice - tickToDisplayWad(minTick)
     );
     const rightTickDelta = upperPrice
         ? wadToTick(upperPrice) - liquidityDetails.amm.tick
-        : wadToTick(tickToWad(liquidityDetails.amm.tick) + minPriceDelta) - liquidityDetails.amm.tick;
+        : wadToTick(ammDisplayPrice + minPriceDelta) - liquidityDetails.amm.tick;
     const rightLength = Number((tickToWad(rightTickDelta) / 10n ** 14n / BigInt(stepRatio)).toString());
     const right: DepthChartData[] = buildDepthChartData(
         liquidityDetails.amm.sqrtPX96,
@@ -48,7 +49,7 @@ export function getDepthRangeDataByLiquidityDetails(
     );
     const leftTickDelta = lowerPrice
         ? liquidityDetails.amm.tick - wadToTick(lowerPrice)
-        : liquidityDetails.amm.tick - wadToTick(tickToWad(liquidityDetails.amm.tick) - minPriceDelta);
+        : liquidityDetails.amm.tick - wadToTick(ammDisplayPrice - minPriceDelta);
     const leftLength = Number((tickToWad(leftTickDelta) / 10n ** 14n / BigInt(stepRatio)).toString());
     const left: DepthChartData[] = buildDepthChartData(
         liquidityDetails.amm.sqrtPX96,

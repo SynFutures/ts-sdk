@@ -277,8 +277,8 @@ export class RemoveInput {
             );
         }
 
-        // Liquidity.remove reads the oracle directly before updating perpetual funding.
-        if (snapshot.priceData.markPrice <= ZERO) {
+        // Liquidity.remove only reads the oracle and updates funding for perpetuals (Liquidity.sol:114-117).
+        if (snapshot.expiry === PERP_EXPIRY && snapshot.priceData.markPrice <= ZERO) {
             throw Errors.simulation('Mark price unavailable', ErrorCode.MISSING_MARK_PRICE);
         }
         const updatedAmm = snapshot.updateAmmFundingIndex();

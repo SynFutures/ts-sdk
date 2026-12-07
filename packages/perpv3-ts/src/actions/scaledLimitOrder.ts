@@ -15,6 +15,29 @@ import {
 } from '../types';
 import type { PlaceSimulation } from './order';
 
+const MIN_INT_128 = -(1n << 127n);
+const MAX_INT_128 = (1n << 127n) - 1n;
+
+export interface ScaledLimitOrderSimulateOptions {
+    /**
+     * Optional current pearl nonces keyed by tick (from `Instrument.pearls(expiry, tick)`).
+     * When provided for a tick, an unclaimed `oid` at that tick only occupies the current order slot
+     * if `Order.unpackKey(oid).nonce === currentNonce`. When omitted for a tick, any unclaimed `oid`
+     * at that tick is conservatively treated as occupying the slot (matching `LibAccount.addOrder`).
+     */
+    pearlNonces?: ReadonlyMap<number, number> | Readonly<Record<number, number>>;
+}
+
+function getKnownPearlNonce(
+    pearlNonces: ScaledLimitOrderSimulateOptions['pearlNonces'],
+    tick: number
+): number | undefined {
+    if (!pearlNonces) return undefined;
+    if (pearlNonces instanceof Map) return pearlNonces.get(tick);
+    const record = pearlNonces as Readonly<Record<number, number>>;
+    return Object.prototype.hasOwnProperty.call(record, tick) ? record[tick] : undefined;
+}
+
 function roundUpMarginPull(amountWad: bigint, quoteDecimals: number): bigint {
     if (amountWad <= ZERO) {
         return ZERO;
@@ -84,7 +107,11 @@ export class ScaledLimitOrderInput {
      * - Tracks occupied current order slots and counts all unclaimed orders toward `MAX_ORDER_OR_RANGE = 30`.
      * - Returns exact `batchPlaceParam` (`expiry`, `ticks`, `ratios`, `size`, `leverage`, `deadline`) for signing
      */
-    simulate(snapshot: PairSnapshot, userSetting: UserSetting): ScaledLimitOrderSimulation {
+    simulate(
+        snapshot: PairSnapshot,
+        userSetting: UserSetting,
+        options?: ScaledLimitOrderSimulateOptions
+    ): ScaledLimitOrderSimulation {
         const { instrumentSetting, amm, priceData } = snapshot;
 
         // Validate leverage
@@ -104,6 +131,11 @@ export class ScaledLimitOrderInput {
         const alignedTicks = this.ticks.map((tick) => instrumentSetting.alignOrderTick(tick));
         const minOrderSizes = alignedTicks.map((tick) => instrumentSetting.minOrderSizeAtTick(tick));
         const signedTotalSize = this.baseQuantity * BigInt(sideSign(this.side));
+        if (signedTotalSize < MIN_INT_128 || signedTotalSize > MAX_INT_128) {
+            throw Errors.validation('Batch order total size exceeds int128', ErrorCode.OVERFLOW, {
+                size: signedTotalSize.toString(),
+            });
+        }
 
         // Determine ratios based on size distribution
         const ratios = this.calcRatios(alignedTicks.length, minOrderSizes, signedTotalSize);
@@ -139,10 +171,16 @@ export class ScaledLimitOrderInput {
         const imrWad = ratioToWad(instrumentSetting.imr);
         const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
 
-        // A fully taken order belongs to a previous pearl nonce and still consumes a portfolio slot.
-        const occupiedTicks = new Set(
-            snapshot.getAvailableOrders().map(({ orderId }) => Order.unpackKey(orderId).tick)
-        );
+        // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
+        // so only release a tick when the current pearl nonce is known to have advanced past `oid.nonce`.
+        const occupiedTicks = new Set<number>();
+        for (const oid of snapshot.portfolio.oids) {
+            const { tick, nonce } = Order.unpackKey(oid);
+            const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
+            if (currentNonce === undefined || currentNonce === nonce) {
+                occupiedTicks.add(tick);
+            }
+        }
         let orderCount = snapshot.portfolio.oids.length;
 
         const orders: (ScaledOrderDetail | null)[] = [];
