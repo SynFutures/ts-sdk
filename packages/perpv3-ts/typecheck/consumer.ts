@@ -1,7 +1,15 @@
 import { encodeFunctionData, zeroAddress } from 'viem';
 import type { TypedWriteRequest } from '@synfutures/viem-kit';
 import { encodeDepositParam } from '@synfutures/perpv3-ts/utils';
-import { PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
+import {
+    Order,
+    PairSnapshot,
+    PerpClient,
+    UserSetting,
+    ValidationError,
+    type ScaledOrderDetail,
+} from '@synfutures/perpv3-ts';
+import type { PlaceSimulation } from '@synfutures/perpv3-ts/actions';
 import {
     PairSnapshot as TypesPairSnapshot,
     UserSetting as TypesUserSetting,
@@ -18,6 +26,15 @@ import { contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
 
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
 if (!selectedGate.length) throw new Error('Missing current Gate ABI');
+
+export function scaledOrderKey(detail: ScaledOrderDetail): number | undefined {
+    const { tick, nonce } = detail.simulation.order;
+    // @ts-expect-error A scaled preview may have no observed nonce.
+    void (nonce satisfies number);
+    // @ts-expect-error A scaled preview requires a nonce check before use as a single-order simulation.
+    void (detail.simulation satisfies PlaceSimulation);
+    return nonce === undefined ? undefined : Order.packKey(tick, nonce);
+}
 
 const payload = encodeDepositParam(zeroAddress, 1n);
 const request = {
