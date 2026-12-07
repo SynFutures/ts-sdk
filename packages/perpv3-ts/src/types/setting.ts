@@ -274,7 +274,7 @@ export class InstrumentSetting {
     public readonly rangeSpacing: number;
 
     constructor(
-        setting: Setting,
+        setting: Omit<Setting, 'param'> & { param: QuoteParamWithStability },
         condition: Condition,
         pearlSpacing: number,
         orderSpacing: number,

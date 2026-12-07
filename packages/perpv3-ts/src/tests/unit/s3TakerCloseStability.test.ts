@@ -483,6 +483,10 @@ describe('S3.3 AdjustInput PositionNotExist, updateAmmFundingIndex, and funding/
 
         const expectedFunding = wmulInt(updatedAmm.longFundingIndex, 2n * WAD); // negative
         expect(adjustSim.postPosition.balance).toBe(20n * WAD + expectedFunding - 2n * WAD + USDC_SCALER);
+        expect(adjustSim.updatedAmm).toEqual(updatedAmm);
+        // Post-adjust metrics on adjustSim.updatedAmm must not double-accrue or reverse funding
+        expect(adjustSim.postPosition.fundingFee(adjustSim.updatedAmm)).toBe(0n);
+        expect(adjustSim.postPosition.socialLoss(adjustSim.updatedAmm)).toBe(0n);
     });
 });
 
@@ -573,11 +577,27 @@ describe('S3.4 CrossLimitOrderInput tighter limitTick and opt-in allowMarketOnly
             sqrtPostFairPX96: tickToSqrtX96(6),
         };
         await expect(smallerInput.simulateWithInquire(snapshot, quoteToTarget, userSetting, apiConfig)).rejects.toThrow(
-            'Market-only re-quoting requires RpcConfig with a positive snapshot.blockInfo.height'
+            'Market-only re-quoting requires RpcConfig with a positive mined snapshot.blockInfo.height'
         );
         await expect(
             smallerInput.simulateWithInquire(unknownHeight, quoteToTarget, userSetting, rpcConfig)
         ).rejects.toThrow('or an explicit same-block marketOnlyQuotation');
+        // Pending snapshot with positive unmined height must NOT re-quote via blockNumber
+        const pendingSnap = snapshot.with({ isPendingBlock: true });
+        await expect(
+            smallerInput.simulateWithInquire(pendingSnap, quoteToTarget, userSetting, rpcConfig)
+        ).rejects.toThrow('positive mined snapshot.blockInfo.height');
+        // Stale quotationWithSize must be rejected BEFORE branching on equality reuse
+        expect(() =>
+            equalInput.simulate(
+                snapshot,
+                new QuotationWithSize(4n * WAD, { ...quoteToTarget.quotation, mark: WAD + 1n }),
+                userSetting,
+                {
+                    allowMarketOnly: true,
+                }
+            )
+        ).toThrow('Stale or mismatched block on quotationWithSize');
         const explicit = await smallerInput.simulateWithInquire(snapshot, quoteToTarget, userSetting, apiConfig, {
             marketOnlyQuotation: exactSmallerQuote,
         });
@@ -767,7 +787,7 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         // Verify TradeInput exposes stabilityFee and includes it in margin without double-counting
         const userSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 1000, leverageWad: 5n * WAD });
         const [paramSynthetic, simSynthetic] = new TradeInput(TRADER, 1n * WAD, Side.LONG, undefined, {
-            limitStabilityFeeRatio: 120,
+            limitStabilityFeeRatio: 30,
         }).simulate(activeBaseSnapshot, deviatedQuote, userSetting);
         const [paramLiveRpc, simLiveRpc] = new TradeInput(TRADER, 1n * WAD, Side.LONG, undefined, {
             limitStabilityFeeRatio: 30,
@@ -776,10 +796,35 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         expect(simSynthetic.stabilityFee).toBe(evalOptIn.stabilityFee);
         expect(simLiveRpc.stabilityFee).toBe(evalOptIn.stabilityFee);
         expect(paramSynthetic.amount).toBe(paramLiveRpc.amount);
-        expect(paramSynthetic.limitStabilityFeeRatio).toBe(120);
+        expect(paramSynthetic.limitStabilityFeeRatio).toBe(30);
         const [page0, page1] = encodeTradeParam(paramSynthetic);
-        expect(Number((BigInt(page0) >> 88n) & 0xffffn)).toBe(120);
+        expect(Number((BigInt(page0) >> 88n) & 0xffffn)).toBe(30);
         expect(decodeTradeParam([page0, page1])).toEqual(paramSynthetic);
+
+        // Bounded max-leverage open with higher limitStabilityFeeRatio (120) budgets worst-case stability fee
+        // while still charging actual totalFee in the quoted simulation
+        const maxLevSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 500, leverageWad: 10n * WAD });
+        const [openWithCapParam, openWithCapSim] = new TradeInput(TRADER, 1n * WAD, Side.LONG, undefined, {
+            limitStabilityFeeRatio: 120,
+        }).simulate(activeBaseSnapshot, deviatedQuote, maxLevSetting);
+        expect(openWithCapSim.stabilityFee).toBe(evalOptIn.stabilityFee);
+        const worsePostFair = 108n * WAD; // 8% deviation -> higher stability fee within 120 bps cap
+        const worseFillQuote = buildQuotation(activeBaseSnapshot, 1n * WAD, {
+            benchmark,
+            sqrtFairPX96: wadToSqrtX96(benchmark),
+            sqrtPostFairPX96: wadToSqrtX96(worsePostFair),
+            entryNotional: 103n * WAD,
+            postTick: 770,
+        });
+        const worseStabilityEval = activeBaseSnapshot.evaluateTradeStabilityFee(worseFillQuote, {
+            limitStabilityFeeRatio: 120,
+        });
+        expect(worseStabilityEval.stabilityFeeRatio).toBe(32);
+        const [, worseOpenSim] = new TradeInput(TRADER, 1n * WAD, Side.LONG, openWithCapParam.amount, {
+            limitTick: openWithCapParam.limitTick,
+            limitStabilityFeeRatio: 120,
+        }).simulate(activeBaseSnapshot, worseFillQuote, maxLevSetting);
+        expect(worseOpenSim.postPosition.isImrSafe(activeBaseSnapshot.amm, 1000, true, benchmark)).toBe(true);
 
         // Verify ContractCallEncoder forwards limitStabilityFeeRatio for both market and cross-limit orders
         const instrumentDeployment = { address: INSTRUMENT, version: 'current' } as const;
@@ -818,12 +863,18 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         const [encodedCrossTradeArgs] = decodedTradeLeg.args as readonly [readonly [Hex, Hex]];
         expect(decodeTradeParam(encodedCrossTradeArgs).limitStabilityFeeRatio).toBe(120);
 
-        // 3. Legacy Base Gate fallback when 5-field QuoteParam omits stabilityFeeRatioParam but quotation.fee > baseFee
+        // 3. Legacy Base Gate fallback when 5-field QuoteParam omits stabilityFeeRatioParam
         const legacyGateSnapshot = buildSnapshot({
             decimals: 18,
             gate: BASE_LEGACY_GATE,
             markPrice: benchmark,
             benchmarkPrice: benchmark,
+        });
+        // Provably-zero Base stability fee (`quotation.fee === baseFee` with `entryNotional >= 10_000n`) succeeds above MMR
+        expect(legacyGateSnapshot.evaluateTradeStabilityFee(deviatedQuote)).toEqual({
+            stabilityFee: 0n,
+            stabilityFeeRatio: 0,
+            totalFee: deviatedQuote.quotation.fee,
         });
         expect(() => legacyGateSnapshot.validateTradeContext(alreadyIncludedQuote)).toThrow('TradeStabilityFeeLimit');
         const legacyOptIn = legacyGateSnapshot.evaluateTradeStabilityFee(alreadyIncludedQuote, {
@@ -918,8 +969,9 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
                 snapshot.evaluateTradeStabilityFee(initialQuote, { limitStabilityFeeRatio: 50 }).stabilityFeeRatio
             ).toBe(0);
 
-            // 6% slippage allows limitTick past 5% MMR, incurring stabilityRatio = 24 bps (buy) or 26 bps (sell), < cap 50
-            const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 600, leverageWad: 3n * WAD });
+            // Even with tight slippage (e.g. 4% -> limitTick below 5% MMR), a curve sweep averaging <= limitTick
+            // can end at a higher post-trade fair price incurring up to limitStabilityFeeRatio (50 bps).
+            const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 400, leverageWad: 3n * WAD });
             const [closeParam] = TradeInput.forClose(TRADER, 4n * WAD, closeSide, undefined, {
                 limitStabilityFeeRatio: 50,
             }).simulate(snapshot, initialQuote, setting);
@@ -928,15 +980,17 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
             const boundaryNotional = isBuyClose
                 ? (limitFair * (4n * WAD) + (4n * WAD - 1n) / 2n) / WAD
                 : (limitFair * (4n * WAD) - (4n * WAD) / 2n + WAD - 1n) / WAD;
+            // Post-trade fair price at 12.5% deviation incurs exactly 50 bps stability fee (matching cap = 50)
+            const sweptPostFair = isBuyClose ? (1125n * WAD) / 10n : (800n * WAD) / 9n;
             const boundaryQuote = buildQuotation(snapshot, tradeSize, {
                 benchmark,
                 sqrtFairPX96: wadToSqrtX96(benchmark),
-                sqrtPostFairPX96: tickToSqrtX96(closeParam.limitTick),
-                postTick: closeParam.limitTick,
+                sqrtPostFairPX96: wadToSqrtX96(sweptPostFair),
+                postTick: isBuyClose ? 1178 : -1178,
                 entryNotional: boundaryNotional,
             });
             const boundaryEval = snapshot.evaluateTradeStabilityFee(boundaryQuote, { limitStabilityFeeRatio: 50 });
-            expect(boundaryEval.stabilityFeeRatio).toBe(isBuyClose ? 24 : 26);
+            expect(boundaryEval.stabilityFeeRatio).toBe(50);
 
             const replayOpts = { limitTick: closeParam.limitTick, limitStabilityFeeRatio: 50 };
             const [, replaySim] = TradeInput.forClose(

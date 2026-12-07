@@ -1,5 +1,5 @@
 import type { Address } from 'viem';
-import { abs, mulDiv, tickToSqrtX96 } from '../math';
+import { abs, max, mulDiv, ratioToWad, tickToSqrtX96, wmul, wmulUp } from '../math';
 import { MAX_INT_24, MAX_TICK, MIN_INT_24, MIN_TICK, Q96, WAD, ZERO } from '../constants';
 import {
     Errors,
@@ -219,12 +219,32 @@ export class TradeInput {
             );
             marginDelta = instrumentSetting.roundUpMarginPull(closeShortfall);
         } else {
+            const { tradingFeeRatio, protocolFeeRatio } = instrumentSetting.quoteParam;
+            const worstStabilityFeeRatio = snapshot.maxPermittedStabilityFeeRatio(
+                quotationWithSize,
+                tradeParam,
+                stabilityFeeRatio,
+                effectiveOptions
+            );
+            let sizingFee = totalFee;
+            if (worstStabilityFeeRatio > stabilityFeeRatio) {
+                const worstNotional = isLong
+                    ? max(
+                          quotationWithSize.quotation.entryNotional,
+                          wmul(contractTickToWad(tradeParam.limitTick), quotationWithSize.baseQuantity)
+                      )
+                    : quotationWithSize.quotation.entryNotional;
+                sizingFee = max(
+                    totalFee,
+                    wmulUp(worstNotional, ratioToWad(tradingFeeRatio + protocolFeeRatio + worstStabilityFeeRatio))
+                );
+            }
             const rawMargin = currentPosition.marginForTargetLeverage(
                 updatedAmm,
                 tradeParam,
                 quotationWithSize,
                 userSetting.leverage,
-                totalFee
+                sizingFee
             );
             marginDelta = rawMargin > ZERO ? instrumentSetting.roundUpMarginPull(rawMargin) : rawMargin;
         }

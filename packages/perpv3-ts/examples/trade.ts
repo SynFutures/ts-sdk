@@ -240,8 +240,11 @@ export async function demoAdjustMargin(context: DemoContext): Promise<void> {
     const [adjustParam, simulation] = adjustInput.simulate(snapshot, perpClient.userSetting);
 
     const postPosition = simulation.postPosition;
-    const newLeverage = postPosition.leverage(snapshot.amm, markPrice);
-    const newLiquidationPrice = postPosition.liquidationPrice(snapshot.amm, instrumentSetting.maintenanceMarginRatio);
+    const newLeverage = postPosition.leverage(simulation.updatedAmm, markPrice);
+    const newLiquidationPrice = postPosition.liquidationPrice(
+        simulation.updatedAmm,
+        instrumentSetting.maintenanceMarginRatio
+    );
 
     console.log(`📈 Adjusting margin (adding ${marginFormatted})...`);
     console.log(`ℹ️ New position margin: ${formatWad(postPosition.balance)}`);
@@ -316,7 +319,10 @@ export async function demoAdjustLeverage(context: DemoContext): Promise<void> {
     }
 
     const postPosition = simulation.postPosition;
-    const newLiquidationPrice = postPosition.liquidationPrice(snapshot.amm, instrumentSetting.maintenanceMarginRatio);
+    const newLiquidationPrice = postPosition.liquidationPrice(
+        simulation.updatedAmm,
+        instrumentSetting.maintenanceMarginRatio
+    );
 
     console.log(`📈 Adjusting leverage to ${formatWad(targetLeverage)}x...`);
     console.log(`ℹ️ New position margin: ${formatWad(postPosition.balance)}`);

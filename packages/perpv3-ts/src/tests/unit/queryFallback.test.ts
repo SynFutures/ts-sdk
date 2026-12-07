@@ -252,7 +252,7 @@ describe('Base RPC context stability fee settings', () => {
         expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(packedParam);
     });
 
-    test('batches pending Base context and querySetting([5n]) in one atomic pending multicall', async () => {
+    test('batches pending Base context and querySetting([5n]) in one atomic pending multicall even with tiny batchSize', async () => {
         const context = buildRawContext(instrument, 1);
         context.blockInfo.height = 999; // unmined pending height must NOT be converted into blockNumber
         const instrumentAbi = getABI('current', 'Instrument');
@@ -304,7 +304,11 @@ describe('Base RPC context stability fee settings', () => {
                 ],
             })
         );
-        const publicClient = createPublicClient({ transport: custom({ request }, { retryCount: 0 }) });
+        // Chainless client uses viem deployless multicall and batchSize: 0 overrides tiny client batchSize
+        const publicClient = createPublicClient({
+            batch: { multicall: { batchSize: 1 } },
+            transport: custom({ request }, { retryCount: 0 }),
+        });
         const snapshot = await fetchOnchainContext(
             instrument,
             1,
@@ -321,9 +325,35 @@ describe('Base RPC context stability fee settings', () => {
         expect(request).toHaveBeenCalledTimes(1);
         expect(request.mock.calls[0][0]).toMatchObject({
             method: 'eth_call',
-            params: [expect.objectContaining({ to: '0xcA11bde05977b3631167028862bE2a173976CA11' }), 'pending'],
+            params: [expect.objectContaining({ data: expect.any(String) }), 'pending'],
         });
+        expect((request.mock.calls[0][0].params as [{ to?: string }])[0].to).toBeUndefined();
+        expect(snapshot.isPendingBlock).toBe(true);
         expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(packedParam);
+
+        // Non-Base pending read stays a direct Observer eth_call (no multicall)
+        const nonBaseRequest = jest.fn<(_rpc: { method: string; params?: unknown }) => Promise<`0x${string}`>>(
+            async () => observerResult
+        );
+        const nonBaseClient = createPublicClient({ transport: custom({ request: nonBaseRequest }, { retryCount: 0 }) });
+        const nonBaseSnapshot = await fetchOnchainContext(
+            instrument,
+            1,
+            {
+                chainId: mainnet.id,
+                publicClient: nonBaseClient,
+                observer: { address: OBSERVER_ADDRESS, version: 'current' },
+            },
+            undefined,
+            undefined,
+            { blockTag: 'pending' }
+        );
+        expect(nonBaseRequest).toHaveBeenCalledTimes(1);
+        expect(nonBaseRequest.mock.calls[0][0]).toMatchObject({
+            method: 'eth_call',
+            params: [expect.objectContaining({ to: OBSERVER_ADDRESS }), 'pending'],
+        });
+        expect(nonBaseSnapshot.isPendingBlock).toBe(true);
     });
 });
 

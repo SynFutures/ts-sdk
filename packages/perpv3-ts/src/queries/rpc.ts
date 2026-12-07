@@ -22,7 +22,6 @@ import {
 import type { ReadOptions, RpcConfig } from './config';
 
 const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
-const MULTICALL3_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11' as const;
 const QUERY_SETTING_ABI = parseAbi(['function querySetting(uint256[]) view returns (uint256[])']);
 
 function rpcClient({ publicClient, chainId }: RpcConfig) {
@@ -57,10 +56,12 @@ export async function fetchOnchainContext(
 
     let ctx: OnchainContext;
     let setting: SettingWithStability;
-    if (blockTag === 'pending' && typeof client.multicall === 'function') {
+    if (blockTag === 'pending' && config.chainId === 8453 && typeof client.multicall === 'function') {
+        const multicallAddress = client.chain?.contracts?.multicall3?.address;
         const [contextResult, settingResult] = await client.multicall({
-            multicallAddress: client.chain?.contracts?.multicall3?.address ?? MULTICALL3_ADDRESS,
+            ...(multicallAddress ? { multicallAddress } : { deployless: true }),
             allowFailure: true,
+            batchSize: 0,
             blockTag: 'pending',
             contracts: [
                 {
@@ -82,10 +83,7 @@ export async function fetchOnchainContext(
         }
         ctx = contextResult.result as OnchainContext;
         setting = ctx.setting;
-        if (
-            setting.param.stabilityFeeRatioParam === undefined &&
-            (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
-        ) {
+        if (setting.param.stabilityFeeRatioParam === undefined) {
             if (settingResult.status === 'failure') {
                 throw settingResult.error;
             }
@@ -222,6 +220,7 @@ export async function fetchOnchainContext(
         portfolio,
         quotation: signedSize !== undefined ? ctx.quotation : undefined,
         quoteState: includePortfolio ? quoteState : null,
+        isPendingBlock: blockTag === 'pending',
     });
 }
 

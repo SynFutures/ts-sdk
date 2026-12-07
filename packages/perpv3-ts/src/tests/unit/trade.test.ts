@@ -60,7 +60,9 @@ describe('trade simulations with offline numerical fixtures', () => {
         const [params, result] = adjustment.simulate(snapshot, settings);
 
         expect(params.net).toBe(BigInt(expected.net));
-        expect(normalizeBigIntObject(result)).toEqual(expected.simulation);
+        const { updatedAmm, ...rest } = result;
+        expect(normalizeBigIntObject(rest)).toEqual(expected.simulation);
+        expect(updatedAmm.timestamp).toBe(snapshot.blockInfo.timestamp);
     });
 });
 

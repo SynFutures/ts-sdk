@@ -1,7 +1,7 @@
 import type { Address } from 'viem';
 import { abs } from '../math';
 import { ZERO } from '../constants';
-import { Errors, ErrorCode, Position, UserSetting, type AdjustParam, type PairSnapshot } from '../types';
+import { Errors, ErrorCode, Position, UserSetting, type AdjustParam, type Amm, type PairSnapshot } from '../types';
 
 // ============================================================================
 // Adjust Input Classes
@@ -113,6 +113,7 @@ export class AdjustInput {
 
         const simulation: AdjustSimulation = {
             postPosition,
+            updatedAmm,
         };
 
         return [adjustParam, simulation];
@@ -156,4 +157,6 @@ export class AdjustInput {
 export interface AdjustSimulation {
     /** Position state after the margin/leverage adjustment */
     postPosition: Position;
+    /** AMM state after advancing perpetual funding indices via `snapshot.updateAmmFundingIndex()` */
+    updatedAmm: Amm;
 }

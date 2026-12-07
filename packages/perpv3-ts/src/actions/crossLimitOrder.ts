@@ -128,6 +128,10 @@ export class CrossLimitOrderInput {
             });
         }
 
+        if (options?.allowMarketOnly) {
+            this.assertQuotationMatchesSnapshot(snapshot, quotationWithSize, 'quotationWithSize');
+        }
+
         // Opt-in market-only boundary when totalBase <= sizeToTarget
         if (options?.allowMarketOnly && this.baseQuantity <= quotationWithSize.baseQuantity) {
             const activeQuotation = this.resolveMarketOnlyQuotation(snapshot, quotationWithSize, options);
@@ -274,9 +278,9 @@ export class CrossLimitOrderInput {
             });
         }
 
-        if (isApiConfig(config) || !(snapshot.blockInfo.height > 0)) {
+        if (isApiConfig(config) || snapshot.isPendingBlock || !(snapshot.blockInfo.height > 0)) {
             throw Errors.validation(
-                'Market-only re-quoting requires RpcConfig with a positive snapshot.blockInfo.height or an explicit same-block marketOnlyQuotation',
+                'Market-only re-quoting requires RpcConfig with a positive mined snapshot.blockInfo.height or an explicit same-block marketOnlyQuotation',
                 ErrorCode.INVALID_PARAM
             );
         }
@@ -363,29 +367,37 @@ export class CrossLimitOrderInput {
             );
         }
 
+        this.assertQuotationMatchesSnapshot(snapshot, normalized, 'marketOnlyQuotation');
+
+        return normalized;
+    }
+
+    private assertQuotationMatchesSnapshot(
+        snapshot: PairSnapshot,
+        quotationWithSize: QuotationWithSize,
+        label: string
+    ): void {
         if (
-            normalized.quotation.sqrtFairPX96 !== snapshot.amm.sqrtPX96 ||
-            normalized.quotation.tick !== snapshot.amm.tick ||
-            normalized.quotation.mark !== snapshot.priceData.markPrice ||
-            normalized.quotation.benchmark !== snapshot.priceData.benchmarkPrice
+            quotationWithSize.quotation.sqrtFairPX96 !== snapshot.amm.sqrtPX96 ||
+            quotationWithSize.quotation.tick !== snapshot.amm.tick ||
+            quotationWithSize.quotation.mark !== snapshot.priceData.markPrice ||
+            quotationWithSize.quotation.benchmark !== snapshot.priceData.benchmarkPrice
         ) {
             throw Errors.simulation(
-                'Stale or mismatched block on marketOnlyQuotation: pre-trade AMM state or oracle prices differ from snapshot',
+                `Stale or mismatched block on ${label}: pre-trade AMM state or oracle prices differ from snapshot`,
                 ErrorCode.SIMULATION_FAILED,
                 {
                     snapshotTick: snapshot.amm.tick,
-                    quotationTick: normalized.quotation.tick,
+                    quotationTick: quotationWithSize.quotation.tick,
                     snapshotSqrtPX96: snapshot.amm.sqrtPX96.toString(),
-                    quotationSqrtFairPX96: normalized.quotation.sqrtFairPX96.toString(),
+                    quotationSqrtFairPX96: quotationWithSize.quotation.sqrtFairPX96.toString(),
                     snapshotMark: snapshot.priceData.markPrice.toString(),
-                    quotationMark: normalized.quotation.mark.toString(),
+                    quotationMark: quotationWithSize.quotation.mark.toString(),
                     snapshotBenchmark: snapshot.priceData.benchmarkPrice.toString(),
-                    quotationBenchmark: normalized.quotation.benchmark.toString(),
+                    quotationBenchmark: quotationWithSize.quotation.benchmark.toString(),
                 }
             );
         }
-
-        return normalized;
     }
 }
 

@@ -4,8 +4,8 @@
 - PR URL: [PR #67](https://github.com/SynFutures/ts-sdk/pull/67)
 - Branch: `fix/taker-close-and-stability-sim`
 - Base: `main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`)
-- Code commit SHA: `e38dd9e9af5d253382f5f3900a039829eec241ca`
-- Examined on: `2026-12-06` (`Asia/Shanghai`)
+- Code commit SHA: `58ef2287e47e1310ffb0c087cdff0bfa4d65fbfa` (updated with Tier 2 fixes on `2026-12-07`)
+- Examined on: `2026-12-07` (`Asia/Shanghai`)
 
 ## Findings, design reasoning, and scope
 
@@ -41,6 +41,15 @@ This single-concern PR (`S3`) fixes contract-parity simulation defects across ta
 - **Calldata forwarding (`packages/perpv3-ts/src/frontend/calldata/types.ts`, `packages/perpv3-ts/src/frontend/calldata/instrument.ts`)**: Added optional `limitStabilityFeeRatio?: number` right after `userSetting: UserSetting` on `MarketOrderEncodingParam` and `CrossLimitOrderEncodingParam` and forwarded it into `encodeTradeParam` in `encodeMarketOrderTransaction` and `encodeCrossLimitOrderTransaction` (aligned on the exact same shared lines with sibling [PR #68](https://github.com/SynFutures/ts-sdk/pull/68)).
 - **Pending Base RPC consistency (`packages/perpv3-ts/src/queries/rpc.ts`)**: When `blockTag === 'pending'`, `fetchOnchainContext` reads `fetchOnChainContext` and `querySetting([5n])` in one atomic `multicall` at `{ blockTag: 'pending' }` (and preserves `{ blockTag: 'pending' }` without converting unmined `ctx.blockInfo.height` into `blockNumber` on mock clients without `multicall`).
 - **Capability opt-out & legacy fee ambiguity (`packages/perpv3-ts/src/types/snapshot.ts`)**: Gated `stabilityParam !== undefined` on `this.hasStabilityFee !== false` so explicit `hasStabilityFee: false` always enforces hard `Oyster.checkDeviation` above MMR even when `stabilityFeeRatioParam: 0n` is present; restored `PairSnapshot.validateTradeContext(): void` for subclass compatibility while keeping `evaluateTradeStabilityFee(...)` public; and rejected ambiguous rounded-fee nonzero `limitStabilityFeeRatio` caps when `stabilityFeeRatioParam` is absent.
+
+## Tier 2 (`gpt-6.2-astra` `xhigh` `#6214429894`)
+
+- **`[P1]` Curve-sweep post-fair stability fee cap (`packages/perpv3-ts/src/types/snapshot.ts`)**: `PairSnapshot.maxPermittedStabilityFeeRatio` no longer caps worst-case stability fee by evaluating `calcStabilityFeeRatio` at `limitTick`'s fair price (since `Oyster.swap` checks `limitTick` against _average strike_ while `calcStabilityFeeRatio` uses _post-trade fair price_); it now sizes against `min(limitStabilityCap, MAX_UINT_16 - baseFeeRatio)` whenever `stabilityParam !== 0n` or the Base legacy Gate fallback applies.
+- **`[P2]` Buy-side equal-notional worst-case fee & bounded open stability-fee margin (`packages/perpv3-ts/src/types/position.ts`, `packages/perpv3-ts/src/actions/trade.ts`)**: `Position.marginForClose` prices buy-side worst-case fees whenever `worstNotional >= entryNotional` (catching equal-notional worst-case stability fee jumps), and `TradeInput.simulate` (`marginForTargetLeverage`) budgets `worstStabilityFeeRatio` at `worstNotional` when `worstStabilityFeeRatio > stabilityFeeRatio` while still charging actual `totalFee` in the quoted simulation.
+- **`[P2]` Provably-zero Base legacy stability fee (`packages/perpv3-ts/src/types/snapshot.ts`)**: `evaluateTradeStabilityFee` recognizes `quotation.fee === baseFee` when `entryNotional >= 10_000n` on the Base legacy Gate as a provably-zero stability fee instead of falling through to non-Base `checkDeviation`.
+- **`[P2]` Stale `quotationWithSize` & pending snapshot guards (`packages/perpv3-ts/src/actions/crossLimitOrder.ts`, `packages/perpv3-ts/src/types/snapshot.ts`)**: `CrossLimitOrderInput.simulate` validates `quotationWithSize` against `snapshot` before branching on `baseQuantity <= quotationWithSize.baseQuantity` when `allowMarketOnly` is enabled; `PairSnapshot.isPendingBlock` marks pending snapshots so `simulateWithInquire` rejects unmined `blockNumber` re-quotes unless an explicit same-block `marketOnlyQuotation` is provided.
+- **`[P2]` Pending Base multicall & `AdjustSimulation.updatedAmm` (`packages/perpv3-ts/src/queries/rpc.ts`, `packages/perpv3-ts/src/actions/adjust.ts`, `packages/perpv3-ts/examples/trade.ts`)**: `fetchOnchainContext` gates pending `client.multicall` strictly on `blockTag === 'pending' && config.chainId === 8453`, passes `{ deployless: true }` when `client.chain?.contracts?.multicall3?.address` is unset (removing hardcoded `MULTICALL3_ADDRESS`) and `batchSize: 0` so tiny `batch.multicall.batchSize` cannot split the 2 calls; `AdjustSimulation` returns `updatedAmm` (and `examples/trade.ts` reads it instead of `snapshot.amm`).
+- **`[P3]` `InstrumentSetting` constructor widening (`packages/perpv3-ts/src/types/setting.ts`)**: Widened the `setting` constructor param to accept `QuoteParamWithStability` without casting.
 
 ## Trade simulation flow
 
@@ -130,6 +139,7 @@ index 1a03cb9..8377ef9 100644
 - Replay close margin at the worst permitted fill with contract rounding for both strike and fees. A test at the quoted fill alone misses the shortfall.
 - Load effective fee settings from the same block as the quote. An explicit zero and a rounded fee amount carry different information, particularly on tiny fills.
 - Include oracle price checks when validating a re-quote. The AMM can sit at the same tick while mark or benchmark changes.
+- Distinguish average strike price (`limitTick`) from post-trade fair price (`calcStabilityFeeRatio`) when sizing worst-case stability fees on opens and closes, and never assume pending RPC heights are mined or that `multicall3` is deployed/unsplit on arbitrary clients.
 
 ## Validation (`e38dd9e9af5d253382f5f3900a039829eec241ca`)
 
@@ -149,3 +159,4 @@ index 1a03cb9..8377ef9 100644
 - `2026-12-06 19:58` — **User / Coordinator requirement**: Scoped `S3` to `fix/taker-close-and-stability-sim` in `SynFutures/ts-sdk` covering exact `1.0` (`tick = 0`) zero-slippage `SHORT` limit tick, `LibAccount.pullMargin` quote-atom rounding, explicit `reduceOnly` partial-close margin, `ForbidNegativeAdjust` & `PositionBankrupt`, `equity(..., true)` vs `maxWithdrawable`, `AdjustInput` funding/socialLoss realization + `PositionNotExist`, `CrossLimitOrderInput` tighter `limitTick` + opt-in `allowMarketOnly`, and `wdivUp` deviation + Base `stabilityFee` with default `limitStabilityFeeRatio = 0`.
 - `2026-12-06 20:32–21:09` — **Verified implementation & Draft PR**: Implemented all 5 `S3` items in `/Users/long/Git/synfutures/.worktrees/perp-s3-taker-close-sim`. Verified during unit testing that `LEGACY_OBSERVER_ABI` on Base (`8453`) omits `Observer.inquireByBase`, so `CrossLimitOrderInput.simulateWithInquire` routes legacy `Observer` deployments to `Instrument.inquire(expiry, signedTotalBase)` pinned to `snapshot.blockInfo.height`. Committed `e38dd9e9af5d253382f5f3900a039829eec241ca` and opened Draft [PR #67](https://github.com/SynFutures/ts-sdk/pull/67).
 - `2026-12-06 23:12–2026-12-07 08:55` — **Tier 1 Round 2 fixes**: Addressed all 4 `[P2]` findings + 2 `[P3]` items from review `#6211357683` (`maxPermittedStabilityFeeRatio` + buy/sell `marginForClose` worst-case stability fee, `ContractCallEncoder` `limitStabilityFeeRatio` forwarding aligned with `#68`, atomic pending `multicall` in `fetchOnchainContext`, `hasStabilityFee: false` precedence, `validateTradeContext(): void` compatibility, and ambiguous rounded-fee rejection).
+- `2026-12-07 09:05–09:23` — **Tier 2 fixes (`#6214429894`)**: Addressed all 1 `[P1]` + 7 `[P2]` + 1 `[P3]` findings from `gpt-6.2-astra` (`xhigh`), verified 35/35 sandboxed unit suites (`376/376`), `build`, `build:check`, `typecheck:{tests,public,examples}`, `lint`, `format:check`, and `S4`/`S7` preflight (`0` errors).

@@ -270,7 +270,7 @@ export class Position {
             worstCost = tradeLoss + totalFee;
         } else if (isBuy) {
             const worstFee =
-                worstNotional > entryNotional
+                worstNotional >= entryNotional
                     ? max(totalFee, wmulUp(worstNotional, ratioToWad(effectiveFeeRatio)))
                     : totalFee;
             worstCost = tradeLoss + worstFee;

@@ -7,24 +7,12 @@ import {
     wmul,
     wmulUp,
     sqrtX96ToWad,
-    tickToSqrtX96,
     ratioToWad,
     mulDivNearest,
     wadToTick,
     wadToSqrtX96,
 } from '../math';
-import {
-    ZERO,
-    MIN_INT_24,
-    MAX_INT_24,
-    MIN_TICK,
-    MAX_TICK,
-    MAX_UINT_16,
-    ONE_RATIO,
-    Q96,
-    RATIO_SCALER,
-    WAD,
-} from '../constants';
+import { ZERO, MIN_INT_24, MAX_INT_24, MIN_TICK, MAX_TICK, MAX_UINT_16, ONE_RATIO, Q96, WAD } from '../constants';
 import { Errors, ErrorCode } from './error';
 import { Order } from './order';
 import {
@@ -92,6 +80,11 @@ type SnapshotInput = Omit<OnchainContext, 'quoteState' | 'setting'> & {
      * or `setting.gate` matches the Base Mainnet legacy Gate deployment.
      */
     hasStabilityFee?: boolean;
+    /**
+     * True when the snapshot was fetched against `blockTag: 'pending'` so downstream helpers
+     * do not treat an unmined `blockInfo.height` as a pinnable mined block number.
+     */
+    isPendingBlock?: boolean;
 };
 
 function contractSqrtX96ToWad(sqrtPX96: bigint): bigint {
@@ -123,6 +116,7 @@ export class PairSnapshot {
     public readonly priceSource: 'reported' | 'estimated';
     public readonly quotation?: Quotation;
     public readonly hasStabilityFee?: boolean;
+    public readonly isPendingBlock: boolean;
 
     constructor(options: SnapshotInput) {
         this.blockInfo = options.blockInfo;
@@ -132,6 +126,7 @@ export class PairSnapshot {
         this.portfolio = options.portfolio;
         this.quoteState = options.quoteState;
         this.hasStabilityFee = options.hasStabilityFee;
+        this.isPendingBlock = options.isPendingBlock ?? false;
         // Extract pair identification from priceData and amm
         this.instrumentAddress = options.priceData.instrument;
         this.expiry = options.amm.expiry;
@@ -217,6 +212,7 @@ export class PairSnapshot {
             quoteState: overrides.quoteState === undefined ? this.quoteState : overrides.quoteState,
             priceSource: overrides.priceSource ?? this.priceSource,
             hasStabilityFee: overrides.hasStabilityFee === undefined ? this.hasStabilityFee : overrides.hasStabilityFee,
+            isPendingBlock: overrides.isPendingBlock === undefined ? this.isPendingBlock : overrides.isPendingBlock,
             quotation,
         });
     }
@@ -463,53 +459,68 @@ export class PairSnapshot {
             };
         }
 
-        if (isBaseLegacyGate && entryNotional > ZERO && quotation.fee > baseFee) {
-            const stabilityFee = quotation.fee - baseFee;
+        if (isBaseLegacyGate && entryNotional > ZERO && quotation.fee >= baseFee) {
             const ratioBaseBig = BigInt(ONE_RATIO);
-            const minTotalRatioBig = ((quotation.fee - 1n) * ratioBaseBig + entryNotional) / entryNotional;
-            if (minTotalRatioBig > BigInt(maxFeeRatio)) {
-                throw Errors.validation('CrazyDeviation: total fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
-                    tradingFeeRatio,
-                    protocolFeeRatio,
-                    stabilityFeeRatio: minTotalRatioBig.toString(),
-                    stabilityFee: stabilityFee.toString(),
-                });
-            }
-            const stabilityFeeRatio = Math.max(1, Number(minTotalRatioBig) - baseFeeRatio);
-            const maxTotalRatioBig = max(minTotalRatioBig, (quotation.fee * ratioBaseBig) / entryNotional);
-            const cappedMaxTotalRatio = maxTotalRatioBig > BigInt(maxFeeRatio) ? maxFeeRatio : Number(maxTotalRatioBig);
-            const maxStabilityFeeRatio = Math.max(stabilityFeeRatio, cappedMaxTotalRatio - baseFeeRatio);
+            if (quotation.fee === baseFee) {
+                if (entryNotional >= ratioBaseBig) {
+                    return {
+                        stabilityFee: ZERO,
+                        stabilityFeeRatio: 0,
+                        totalFee: quotation.fee,
+                    };
+                }
+            } else {
+                const stabilityFee = quotation.fee - baseFee;
+                const minTotalRatioBig = ((quotation.fee - 1n) * ratioBaseBig + entryNotional) / entryNotional;
+                if (minTotalRatioBig > BigInt(maxFeeRatio)) {
+                    throw Errors.validation(
+                        'CrazyDeviation: total fee ratio overflows uint16',
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            tradingFeeRatio,
+                            protocolFeeRatio,
+                            stabilityFeeRatio: minTotalRatioBig.toString(),
+                            stabilityFee: stabilityFee.toString(),
+                        }
+                    );
+                }
+                const stabilityFeeRatio = Math.max(1, Number(minTotalRatioBig) - baseFeeRatio);
+                const maxTotalRatioBig = max(minTotalRatioBig, (quotation.fee * ratioBaseBig) / entryNotional);
+                const cappedMaxTotalRatio =
+                    maxTotalRatioBig > BigInt(maxFeeRatio) ? maxFeeRatio : Number(maxTotalRatioBig);
+                const maxStabilityFeeRatio = Math.max(stabilityFeeRatio, cappedMaxTotalRatio - baseFeeRatio);
 
-            if (stabilityFeeRatio > limitStabilityFeeRatio) {
-                throw Errors.validation(
-                    `TradeStabilityFeeLimit: stability fee ratio ${stabilityFeeRatio} exceeds limit ${limitStabilityFeeRatio}`,
-                    ErrorCode.INVALID_PARAM,
-                    {
-                        stabilityFeeRatio,
-                        limitStabilityFeeRatio,
-                        stabilityFee: stabilityFee.toString(),
-                        postDeviation: postDeviation.toString(),
-                        maxDeviation: mmrWad.toString(),
-                    }
-                );
+                if (stabilityFeeRatio > limitStabilityFeeRatio) {
+                    throw Errors.validation(
+                        `TradeStabilityFeeLimit: stability fee ratio ${stabilityFeeRatio} exceeds limit ${limitStabilityFeeRatio}`,
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            stabilityFeeRatio,
+                            limitStabilityFeeRatio,
+                            stabilityFee: stabilityFee.toString(),
+                            postDeviation: postDeviation.toString(),
+                            maxDeviation: mmrWad.toString(),
+                        }
+                    );
+                }
+                if (limitStabilityFeeRatio > 0 && maxStabilityFeeRatio > limitStabilityFeeRatio) {
+                    throw Errors.validation(
+                        `TradeStabilityFeeLimit: ambiguous rounded stability fee ratio [${stabilityFeeRatio}, ${maxStabilityFeeRatio}] may exceed limit ${limitStabilityFeeRatio} without stabilityFeeRatioParam`,
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            minStabilityFeeRatio: stabilityFeeRatio,
+                            maxStabilityFeeRatio,
+                            limitStabilityFeeRatio,
+                            stabilityFee: stabilityFee.toString(),
+                        }
+                    );
+                }
+                return {
+                    stabilityFee,
+                    stabilityFeeRatio,
+                    totalFee: quotation.fee,
+                };
             }
-            if (limitStabilityFeeRatio > 0 && maxStabilityFeeRatio > limitStabilityFeeRatio) {
-                throw Errors.validation(
-                    `TradeStabilityFeeLimit: ambiguous rounded stability fee ratio [${stabilityFeeRatio}, ${maxStabilityFeeRatio}] may exceed limit ${limitStabilityFeeRatio} without stabilityFeeRatioParam`,
-                    ErrorCode.INVALID_PARAM,
-                    {
-                        minStabilityFeeRatio: stabilityFeeRatio,
-                        maxStabilityFeeRatio,
-                        limitStabilityFeeRatio,
-                        stabilityFee: stabilityFee.toString(),
-                    }
-                );
-            }
-            return {
-                stabilityFee,
-                stabilityFeeRatio,
-                totalFee: quotation.fee,
-            };
         }
 
         // Non-Base deployment (or unavailable stabilityFeeRatioParam without on-chain fee evidence):
@@ -539,12 +550,13 @@ export class PairSnapshot {
     }
 
     /**
-     * Upper-bound the stability fee ratio permitted on-chain by both `tradeParam.limitTick`
-     * (evaluating `calcStabilityFeeRatio` at `limitTick`'s fair price when `stabilityFeeRatioParam` is known)
-     * and `limitStabilityFeeRatio`.
+     * Upper-bound the stability fee ratio permitted on-chain by `limitStabilityFeeRatio`.
+     * Because `Oyster.swap` checks `limitTick` against *average strike* while `calcStabilityFeeRatio`
+     * evaluates *post-trade fair price*, `limitTick` does not bound `postFair`; any Base deployment
+     * with non-zero stability fees can incur up to `min(limitStabilityCap, MAX_UINT_16 - baseFeeRatio)`.
      */
     maxPermittedStabilityFeeRatio(
-        quotationWithSize: QuotationWithSize,
+        _quotationWithSize: QuotationWithSize,
         tradeParam: TradeParam,
         initialStabilityFeeRatio: number,
         options?: { limitStabilityFeeRatio?: number }
@@ -577,22 +589,7 @@ export class PairSnapshot {
             if (stabilityParam === 0n) {
                 return 0;
             }
-            const limitFair = contractSqrtX96ToWad(tickToSqrtX96(tradeParam.limitTick));
-            const benchmark = quotationWithSize.quotation.benchmark;
-            const movesAwayFromBenchmark = tradeParam.size > ZERO ? limitFair > benchmark : limitFair < benchmark;
-            if (!movesAwayFromBenchmark) {
-                return initialStabilityFeeRatio;
-            }
-            const limitDeviation = calcDeviationRatioWad(limitFair, benchmark);
-            if (limitDeviation <= ratioToWad(this.instrumentSetting.mmr)) {
-                return initialStabilityFeeRatio;
-            }
-            const fparam = extractStabilityFeeRatioParam(stabilityParam);
-            const temp = wmul(limitDeviation, fparam.c) - fparam.d;
-            const clamped = temp > ZERO ? temp : ZERO;
-            const rawRatio = (clamped + RATIO_SCALER - 1n) / RATIO_SCALER;
-            const boundedRatio = rawRatio > BigInt(effectiveCap) ? effectiveCap : Number(rawRatio);
-            return Math.max(initialStabilityFeeRatio, boundedRatio);
+            return Math.max(initialStabilityFeeRatio, effectiveCap);
         }
 
         const isBaseLegacyGate =
