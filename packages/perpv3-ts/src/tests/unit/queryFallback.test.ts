@@ -1,6 +1,16 @@
 import { describe, expect, jest, test } from '@jest/globals';
-import { mainnet } from 'viem/chains';
-import { createPublicClient, custom, encodeFunctionResult, type Address } from 'viem';
+import { base, mainnet } from 'viem/chains';
+import {
+    createPublicClient,
+    custom,
+    decodeFunctionData,
+    encodeFunctionResult,
+    multicall3Abi,
+    type Address,
+    type Chain,
+    type Hex,
+    type Transport,
+} from 'viem';
 import { getABI } from '../../abis';
 import type { ApiSigner } from '../../apis/interfaces';
 import { WAD } from '../../constants';
@@ -211,6 +221,67 @@ describe('PerpClient fallback (API -> rpcFallback)', () => {
                 params: [expect.objectContaining({ to: OBSERVER_ADDRESS }), '0x15'],
             })
         );
+    });
+
+    test('reads the portfolio and the requested pearls in one pending eth_call', async () => {
+        const abi = getABI('current', 'Observer');
+        const context = buildRawContext(ZERO_ADDRESS, 1);
+        const pearl = {
+            liquidityGross: 0n,
+            liquidityNet: 0n,
+            nonce: 7,
+            left: 0n,
+            taken: 0n,
+            fee: 0n,
+            entrySocialLossIndex: 0n,
+            entryFundingIndex: 0n,
+        };
+        const response = encodeFunctionResult({
+            abi: multicall3Abi,
+            functionName: 'aggregate3',
+            result: [
+                {
+                    success: true,
+                    returnData: encodeFunctionResult({ abi, functionName: 'fetchOnChainContext', result: context }),
+                },
+                {
+                    success: true,
+                    returnData: encodeFunctionResult({ abi, functionName: 'getPearls', result: [pearl] }),
+                },
+            ],
+        });
+        const request = jest.fn(async (_rpc: { method: string; params?: unknown }) => response);
+        const publicClient = createPublicClient<Transport, Chain>({
+            chain: base,
+            transport: custom({ request }),
+            batch: { multicall: { batchSize: 1 } },
+        });
+        const client = new PerpClient(
+            { chainId: CHAIN_ID, publicClient, observer: { address: OBSERVER_ADDRESS, version: 'current' } },
+            userSetting,
+            ZERO_ADDRESS,
+            1
+        );
+        const snapshot = await client.getSnapshot(OBSERVER_ADDRESS, undefined, {
+            blockTag: 'pending',
+            pearlTicks: [-20, -20],
+        });
+        expect(request).toHaveBeenCalledTimes(1);
+        const [{ method, params }] = request.mock.calls[0];
+        expect(method).toBe('eth_call');
+        const [call, tag] = params as [{ to: Address; data: Hex }, string];
+        expect(tag).toBe('pending');
+        expect(call.to.toLowerCase()).toBe(base.contracts.multicall3.address.toLowerCase());
+        const aggregate = decodeFunctionData({ abi: multicall3Abi, data: call.data });
+        if (aggregate.functionName !== 'aggregate3') throw new Error('Expected an aggregate3 call');
+        const [calls] = aggregate.args;
+        expect(calls.map(({ target, callData }) => [target, decodeFunctionData({ abi, data: callData })])).toEqual([
+            [OBSERVER_ADDRESS, { functionName: 'fetchOnChainContext', args: [ZERO_ADDRESS, 1, OBSERVER_ADDRESS, 0n] }],
+            [OBSERVER_ADDRESS, { functionName: 'getPearls', args: [ZERO_ADDRESS, 1, [-20]] }],
+        ]);
+        expect(snapshot.getPearlNonce(-20)).toBe(7);
+        expect(snapshot.getPearlNonce(-10)).toBeUndefined();
+        expect(snapshot.with({ blockInfo: snapshot.blockInfo }).getPearlNonce(-20)).toBeUndefined();
     });
 
     test('compares the instrument address and expiry when matching pairs', () => {

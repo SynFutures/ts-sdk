@@ -18,7 +18,8 @@ import {
     type Quotation,
     type QuoteState,
 } from '../types';
-import type { ReadOptions, RpcConfig } from './config';
+import type { ReadOptions, RpcConfig, SnapshotReadOptions } from './config';
+import { createObservedSnapshot } from '../types/snapshot';
 
 function rpcClient({ publicClient, chainId }: RpcConfig) {
     if (publicClient.chain && publicClient.chain.id !== chainId) {
@@ -44,20 +45,42 @@ export async function fetchOnchainContext(
     config: RpcConfig,
     traderAddress?: Address,
     signedSize?: bigint,
-    options?: ReadOptions
+    options?: SnapshotReadOptions
 ): Promise<PairSnapshot> {
-    const { blockNumber, blockTag } = options ?? {};
-
-    const rawContext = await rpcClient(config).readContract({
+    const { blockNumber, blockTag, pearlTicks } = options ?? {};
+    const client = rpcClient(config);
+    const observer = {
         address: config.observer.address,
         abi: currentObserverAbi(config),
+    } as const;
+    const contextCall = {
+        ...observer,
         functionName: 'fetchOnChainContext',
         args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
-        blockNumber,
-        blockTag,
-    });
+    } as const;
 
-    const ctx = rawContext as OnchainContext;
+    let ctx: OnchainContext;
+    let pearlNonces: Map<number, number> | undefined;
+    if (pearlTicks?.length) {
+        // Both Observer reads must execute in one EVM state, including when the caller requests pending.
+        const ticks = [...new Set(pearlTicks)];
+        const [rawContext, pearls] = await client.multicall({
+            contracts: [
+                contextCall,
+                { ...observer, functionName: 'getPearls', args: [instrumentAddress, expiry, ticks] },
+            ],
+            allowFailure: false,
+            batchSize: 0,
+            deployless: !client.chain?.contracts?.multicall3,
+            blockNumber,
+            blockTag,
+        });
+        if (pearls.length !== ticks.length) throw new Error('Observer returned an unexpected number of pearls');
+        ctx = rawContext as OnchainContext;
+        pearlNonces = new Map(ticks.map((tick, i) => [tick, pearls[i].nonce]));
+    } else {
+        ctx = (await client.readContract({ ...contextCall, blockNumber, blockTag })) as OnchainContext;
+    }
 
     // Normalize portfolio arrays
     const includePortfolio = traderAddress !== undefined && traderAddress !== zeroAddress;
@@ -139,17 +162,20 @@ export async function fetchOnchainContext(
         feeder1UpdatedAt: ctx.priceData.feeder1UpdatedAt,
     };
 
-    return new PairSnapshot({
-        setting: ctx.setting,
-        condition: ctx.condition,
-        amm: ctx.amm,
-        priceData,
-        spacing: ctx.spacing,
-        blockInfo: ctx.blockInfo,
-        portfolio,
-        quotation: signedSize !== undefined ? ctx.quotation : undefined,
-        quoteState: includePortfolio ? quoteState : null,
-    });
+    return createObservedSnapshot(
+        {
+            setting: ctx.setting,
+            condition: ctx.condition,
+            amm: ctx.amm,
+            priceData,
+            spacing: ctx.spacing,
+            blockInfo: ctx.blockInfo,
+            portfolio,
+            quotation: signedSize !== undefined ? ctx.quotation : undefined,
+            quoteState: includePortfolio ? quoteState : null,
+        },
+        pearlNonces
+    );
 }
 
 export async function inquireByTick(

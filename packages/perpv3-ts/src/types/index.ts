@@ -5,5 +5,5 @@ export * from './position';
 export * from './quotation';
 export * from './range';
 export * from './setting';
-export * from './snapshot';
+export { PairSnapshot } from './snapshot';
 export { buildInquireByTickResult } from './quotation';

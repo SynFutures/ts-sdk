@@ -2,6 +2,7 @@ import { encodeFunctionData, zeroAddress, type Address } from 'viem';
 import { CURRENT_INSTRUMENT_ABI } from '../../abis';
 import { contractCallEncoder } from '../../frontend/calldata';
 import { encodeBatchPlaceParam } from '../../utils/encode';
+import { createObservedSnapshot } from '../../types/snapshot';
 import { AddInput, RemoveInput } from '../../actions/range';
 import { BatchOrderSizeDistribution, ScaledLimitOrderInput } from '../../actions/scaledLimitOrder';
 import { buildDepthLevels } from '../../utils/depth';
@@ -66,6 +67,7 @@ function buildS4Snapshot(options?: {
     portfolio?: Portfolio;
     ammOverrides?: Partial<Amm>;
     blockTimestamp?: number;
+    pearlNonces?: ReadonlyMap<number, number>;
 }): PairSnapshot {
     const expiry = options?.expiry ?? PERP_EXPIRY;
     const ammTick = options?.ammTick ?? 0;
@@ -116,33 +118,36 @@ function buildS4Snapshot(options?: {
         ...options?.ammOverrides,
     };
 
-    return new PairSnapshot({
-        setting,
-        condition: Condition.NORMAL,
-        spacing: {
-            pearl: 5,
-            order: options?.orderSpacing ?? 5,
-            range: options?.rangeSpacing ?? 50,
+    return createObservedSnapshot(
+        {
+            setting,
+            condition: Condition.NORMAL,
+            spacing: {
+                pearl: 5,
+                order: options?.orderSpacing ?? 5,
+                range: options?.rangeSpacing ?? 50,
+            },
+            amm,
+            priceData: {
+                instrument: INSTRUMENT,
+                expiry,
+                markPrice,
+                spotPrice: markPrice,
+                benchmarkPrice: markPrice,
+                feeder0: zeroAddress,
+                feeder1: zeroAddress,
+                feeder0UpdatedAt: 0n,
+                feeder1UpdatedAt: 0n,
+            },
+            portfolio: options?.portfolio ?? PairSnapshot.emptyPortfolio(),
+            quoteState: PairSnapshot.emptyQuoteState(zeroAddress, setting.decimals, 'USDC'),
+            blockInfo: {
+                timestamp: options?.blockTimestamp ?? 1_700_000_000,
+                height: 12_345_678,
+            },
         },
-        amm,
-        priceData: {
-            instrument: INSTRUMENT,
-            expiry,
-            markPrice,
-            spotPrice: markPrice,
-            benchmarkPrice: markPrice,
-            feeder0: zeroAddress,
-            feeder1: zeroAddress,
-            feeder0UpdatedAt: 0n,
-            feeder1UpdatedAt: 0n,
-        },
-        portfolio: options?.portfolio ?? PairSnapshot.emptyPortfolio(),
-        quoteState: PairSnapshot.emptyQuoteState(zeroAddress, setting.decimals, 'USDC'),
-        blockInfo: {
-            timestamp: options?.blockTimestamp ?? 1_700_000_000,
-            height: 12_345_678,
-        },
-    });
+        options?.pearlNonces
+    );
 }
 
 describe('S4.3 math.ts contract-exact LibMath vs display round-trip helpers', () => {
@@ -658,25 +663,30 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         expect(dupResult.batchPlaceParam.ticks).toEqual([-20, -20, -10]);
         expect(dupResult.batchPlaceParam.ratios).toEqual([3333, 3333, 3334]);
 
-        // 2. Without pearlNonces, an unclaimed order stays conservatively occupied even when aggregate ordersTaken >= order.size
+        // 2. Without observed pearl nonces, an unclaimed order stays conservatively occupied even when aggregate ordersTaken >= order.size
         //    (Observer._buildPortfolio reports aggregate pearl.taken across all makers on the same nonce).
-        //    Passing pearlNonces with an advanced nonce releases the tick while all 29 oids still count toward OrderFull (30).
-        const nearFullSnapshot = dupSnapshot.with({
+        //    Observing an advanced nonce releases the tick while all 29 oids still count toward OrderFull (30).
+        const nearFullOptions = {
+            decimals: 6,
+            orderSpacing: 5,
+            minMarginAmount: 1_000_000_000_000_000n,
             portfolio: {
                 ...PairSnapshot.emptyPortfolio(),
                 oids: existing29Oids,
                 orders: existing29Orders,
                 ordersTaken: existing29Orders.map((order, index) => (index === 0 ? order.size : 0n)),
             },
-        });
+        };
+        const nearFullSnapshot = buildS4Snapshot(nearFullOptions);
         const reusedTick = existing29Orders[0].tick;
-        const conservativeResult = new ScaledLimitOrderInput(
+        const nearFullInput = new ScaledLimitOrderInput(
             TRADER,
             Side.LONG,
             6n * WAD,
             { ticks: [reusedTick, -10] },
             BatchOrderSizeDistribution.FLAT
-        ).simulate(nearFullSnapshot, setting);
+        );
+        const conservativeResult = nearFullInput.simulate(nearFullSnapshot, setting);
         expect(conservativeResult.orders[0]).toBeNull();
         expect(conservativeResult.orders[1]).toBeNull();
         expect(conservativeResult.failures).toEqual([
@@ -694,15 +704,10 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
 
         // Same pearl nonce (1) with aggregate ordersTaken >= order.size MUST still fail OrderOccupied,
         // and disambiguating the nonce lets level 1 succeed into slot 30.
-        const sameNonceResult = new ScaledLimitOrderInput(
-            TRADER,
-            Side.LONG,
-            6n * WAD,
-            { ticks: [reusedTick, -10] },
-            BatchOrderSizeDistribution.FLAT
-        ).simulate(nearFullSnapshot, setting, {
-            pearlNonces: { blockNumber: nearFullSnapshot.blockInfo.height, byTick: { [reusedTick]: 1 } },
-        });
+        const sameNonceResult = nearFullInput.simulate(
+            buildS4Snapshot({ ...nearFullOptions, pearlNonces: new Map([[reusedTick, 1]]) }),
+            setting
+        );
         expect(sameNonceResult.orders[0]).toBeNull();
         expect(sameNonceResult.orders[1]?.param.tick).toBe(-10);
         expect(sameNonceResult.failures).toEqual([
@@ -714,15 +719,10 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         ]);
 
         // Advanced pearl nonce (2 != 1) frees the tick while all 29 unclaimed oids still consume 29/30 slots -> level 1 hits OrderFull
-        const advancedNonceResult = new ScaledLimitOrderInput(
-            TRADER,
-            Side.LONG,
-            6n * WAD,
-            { ticks: [reusedTick, -10] },
-            BatchOrderSizeDistribution.FLAT
-        ).simulate(nearFullSnapshot, setting, {
-            pearlNonces: { blockNumber: nearFullSnapshot.blockInfo.height, byTick: new Map([[reusedTick, 2]]) },
-        });
+        const advancedNonceResult = nearFullInput.simulate(
+            buildS4Snapshot({ ...nearFullOptions, pearlNonces: new Map([[reusedTick, 2]]) }),
+            setting
+        );
 
         expect(advancedNonceResult.orders[0]?.param.tick).toBe(reusedTick);
         expect(advancedNonceResult.orders[0]?.simulation.order.nonce).toBe(2);
@@ -736,16 +736,11 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         ]);
     });
 
-    it.each([
-        { blockOffset: -1, nonce: 6 },
-        { blockOffset: 1, nonce: 8 },
-        { blockOffset: 0, nonce: -1 },
-        { blockOffset: 0, nonce: 2 ** 24 },
-        { blockOffset: 0, nonce: 0.5 },
-    ])('keeps the slot occupied for a nonce $nonce at block offset $blockOffset', ({ blockOffset, nonce }) => {
+    it.each([-1, 0, 1])('discards a separately observed lower nonce at block offset %i', (blockOffset) => {
         const tick = -20;
-        const snapshot = buildS4Snapshot({
-            minMarginAmount: 0n,
+        const earlier = buildS4Snapshot({ minMarginAmount: 0n, pearlNonces: new Map([[tick, 6]]) });
+        const snapshot = earlier.with({
+            blockInfo: { ...earlier.blockInfo, height: earlier.blockInfo.height + blockOffset },
             portfolio: {
                 ...PairSnapshot.emptyPortfolio(),
                 oids: [Order.packKey(tick, 7)],
@@ -761,15 +756,43 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
             { ticks: [tick, -10] },
             BatchOrderSizeDistribution.FLAT
         );
-        const result = input.simulate(snapshot, setting, {
-            pearlNonces: {
-                blockNumber: snapshot.blockInfo.height + blockOffset,
-                byTick: { [tick]: nonce, [-10]: nonce },
-            },
-        });
+        const result = input.simulate(snapshot, setting);
+        expect(earlier.getPearlNonce(tick)).toBe(6);
+        expect(snapshot.getPearlNonce(tick)).toBeUndefined();
         expect(result.failures).toEqual([{ index: 0, tick, reason: expect.stringContaining('OrderOccupied') }]);
         expect(result.orders[1]?.param.tick).toBe(-10);
         expect(result.orders[1]?.simulation.order.nonce).toBeUndefined();
+    });
+
+    it.each([-1, 2 ** 24, 0.5])('treats an invalid observed nonce %s as unknown', (nonce) => {
+        const snapshot = buildS4Snapshot({ pearlNonces: new Map([[-20, nonce]]) });
+        expect(snapshot.getPearlNonce(-20)).toBeUndefined();
+    });
+
+    it('reuses a tick when an atomic read observes the uint24 nonce wrapping to zero', () => {
+        const tick = -20;
+        const lastNonce = 2 ** 24 - 1;
+        const snapshot = buildS4Snapshot({
+            minMarginAmount: 0n,
+            portfolio: {
+                ...PairSnapshot.emptyPortfolio(),
+                oids: [Order.packKey(tick, lastNonce)],
+                orders: [new Order(WAD, 2n * WAD, tick, lastNonce)],
+                ordersTaken: [0n],
+            },
+            pearlNonces: new Map([[tick, 0]]),
+        });
+        const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const input = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            10n * WAD,
+            { ticks: [tick, -10] },
+            BatchOrderSizeDistribution.FLAT
+        );
+        const result = input.simulate(snapshot, setting);
+        expect(result.failures).toEqual([]);
+        expect(result.orders[0]?.simulation.order.nonce).toBe(0);
     });
 
     it.each([0n, -WAD])('rejects an occupied current nonce with taken size %s', (taken) => {
@@ -1042,12 +1065,13 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         );
         expect(with1AskAt2.right[0]!.base - noOrderAt2.right[0]!.base).toBeCloseTo(1, 12);
 
-        // Authorized liquidators can batch-place while placePaused is true, and Map-like pearlNonces work
+        // Authorized liquidators can batch-place while placePaused is true.
         const pausedSnap = buildS4Snapshot({
             ammTick: 0,
             orderSpacing: 5,
             minMarginAmount: 1_000_000_000_000_000n,
             placePaused: true,
+            pearlNonces: new Map([[-10, 3]]),
         });
         const liquidatorSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 5n * WAD });
         const pausedBatch = new ScaledLimitOrderInput(
@@ -1058,13 +1082,7 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
             BatchOrderSizeDistribution.FLAT
         );
         expect(() => pausedBatch.simulate(pausedSnap, liquidatorSetting)).toThrow('Placing orders is paused');
-        const mapLike = {
-            get: (tick: number) => (tick === -10 ? 3 : undefined),
-        } as unknown as ReadonlyMap<number, number>;
-        const liqResult = pausedBatch.simulate(pausedSnap, liquidatorSetting, {
-            isAuthorizedLiquidator: true,
-            pearlNonces: { blockNumber: pausedSnap.blockInfo.height, byTick: mapLike },
-        });
+        const liqResult = pausedBatch.simulate(pausedSnap, liquidatorSetting, { isAuthorizedLiquidator: true });
         expect(liqResult.failures).toEqual([]);
         expect(liqResult.orders[0]?.simulation.order.nonce).toBe(3);
     });

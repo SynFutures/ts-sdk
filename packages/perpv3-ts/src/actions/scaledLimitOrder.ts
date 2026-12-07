@@ -1,14 +1,6 @@
 import type { Address } from 'viem';
 import { abs, max, ratioToWad, sqrtX96ToWad, tickToWad, wadToTick, wdiv, wdivUp, wmul, wmulInt, wmulUp } from '../math';
-import {
-    MAX_BATCH_ORDER_COUNT,
-    MAX_UINT_24,
-    MAX_UINT_128,
-    MIN_BATCH_ORDER_COUNT,
-    RATIO_BASE,
-    WAD,
-    ZERO,
-} from '../constants';
+import { MAX_BATCH_ORDER_COUNT, MAX_UINT_128, MIN_BATCH_ORDER_COUNT, RATIO_BASE, WAD, ZERO } from '../constants';
 import {
     Errors,
     ErrorCode,
@@ -28,34 +20,12 @@ const MAX_INT_128 = (1n << 127n) - 1n;
 const MIN_INT_96 = -(1n << 95n);
 const MAX_INT_96 = (1n << 95n) - 1n;
 
-type NoncesByTick = ReadonlyMap<number, number> | Readonly<Record<number, number>>;
-
 export interface ScaledLimitOrderSimulateOptions {
-    /**
-     * Nonces from `Observer.getPearls` for this instrument and expiry, keyed by tick.
-     * Supply the block number used for the read. A missing nonce or a read from a different
-     * block leaves an unclaimed order's slot occupied in the preview.
-     */
-    pearlNonces?: { blockNumber: number; byTick: NoncesByTick };
     /**
      * When true, mirrors `Instrument._onlyPlaceNotPaused` allowing authorized liquidators
      * to place batch orders while `placePaused` is enabled (still enforcing `isTradable()`).
      */
     isAuthorizedLiquidator?: boolean;
-}
-
-function getKnownPearlNonce(pearlNonces: NoncesByTick | undefined, tick: number): number | undefined {
-    if (!pearlNonces) return undefined;
-    const map = pearlNonces as ReadonlyMap<number, number>;
-    let nonce: number | undefined;
-    if (typeof map.get === 'function') {
-        nonce = map.get(tick);
-    } else if (Object.prototype.hasOwnProperty.call(pearlNonces, tick)) {
-        nonce = (pearlNonces as Readonly<Record<number, number>>)[tick];
-    }
-    return nonce !== undefined && Number.isInteger(nonce) && nonce >= 0 && nonce <= Number(MAX_UINT_24)
-        ? nonce
-        : undefined;
 }
 
 function roundUpMarginPull(amountWad: bigint, quoteDecimals: number): bigint {
@@ -193,16 +163,13 @@ export class ScaledLimitOrderInput {
         const imrWad = ratioToWad(instrumentSetting.imr);
         const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
 
-        const pearlNonces = options?.pearlNonces;
-        const snapshotNonces = pearlNonces?.blockNumber === snapshot.blockInfo.height ? pearlNonces.byTick : undefined;
-
         // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
         // so only release a tick when the current pearl nonce is known to have advanced past `oid.nonce`.
         const occupiedTicks = new Set<number>();
         const unknownNonceTicks = new Set<number>();
         for (const oid of snapshot.portfolio.oids) {
             const { tick, nonce } = Order.unpackKey(oid);
-            const currentNonce = getKnownPearlNonce(snapshotNonces, tick);
+            const currentNonce = snapshot.getPearlNonce(tick);
             if (currentNonce === undefined) {
                 occupiedTicks.add(tick);
                 unknownNonceTicks.add(tick);
@@ -265,7 +232,7 @@ export class ScaledLimitOrderInput {
                 }
 
                 // 5. Minimum order value check (Broker.sol:63-65)
-                const currentNonce = getKnownPearlNonce(snapshotNonces, tick);
+                const currentNonce = snapshot.getPearlNonce(tick);
                 const order = new Order(pulledAmount, signedPortionSize, tick, currentNonce);
                 if (order.value < instrumentSetting.minOrderValue) {
                     throw Errors.validation(
@@ -296,7 +263,7 @@ export class ScaledLimitOrderInput {
                 // 7. Evolving LibAccount.addOrder checks: OrderOccupied & OrderFull (LibAccount.sol:115-125)
                 if (occupiedTicks.has(tick)) {
                     if (unknownNonceTicks.has(tick) && orderCount + uncertainSlotCount < MAX_ORDER_OR_RANGE) {
-                        // Without pearlNonces, an advanced nonce on-chain could allow this level into the next slot.
+                        // An unobserved nonce may have advanced, consuming the next slot on-chain.
                         uncertainSlotCount += 1;
                         unknownNonceTicks.delete(tick);
                     }
@@ -317,7 +284,7 @@ export class ScaledLimitOrderInput {
                 }
                 if (orderCount + uncertainSlotCount >= MAX_ORDER_OR_RANGE) {
                     throw Errors.validation(
-                        `OrderFull: remaining order slot capacity is indeterminate without pearlNonces (up to ${orderCount + uncertainSlotCount}/${MAX_ORDER_OR_RANGE} slots may be occupied)`,
+                        `OrderFull: remaining order slot capacity is indeterminate without observed pearl nonces (up to ${orderCount + uncertainSlotCount}/${MAX_ORDER_OR_RANGE} slots may be occupied)`,
                         ErrorCode.INVALID_PARAM,
                         { orderCount, uncertainSlotCount, maxOrders: MAX_ORDER_OR_RANGE }
                     );

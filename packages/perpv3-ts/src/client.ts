@@ -17,6 +17,7 @@ import {
     type ApiConfig,
     type ReadOptions,
     type RpcConfig,
+    type SnapshotReadOptions,
 } from './queries';
 import { UserSetting, type PairSnapshot, type Quotation } from './types';
 import { MarketMakerModule, MarketModule } from './apis';
@@ -128,12 +129,17 @@ export class PerpClient {
 
     private async query<T>(
         name: string,
-        options: ReadOptions | undefined,
+        options: SnapshotReadOptions | undefined,
         read: (config: ApiConfig | RpcConfig) => Promise<T>
     ): Promise<T> {
         const rpc = this._rpcFallback;
         if (!isApiConfig(this._config) || !rpc) return read(this._config);
-        if (!this._config.signer || options?.blockNumber !== undefined || options?.blockTag !== undefined)
+        if (
+            !this._config.signer ||
+            options?.blockNumber !== undefined ||
+            options?.blockTag !== undefined ||
+            options?.pearlTicks?.length
+        )
             return read(rpc);
         let apiError: unknown;
         try {
@@ -154,7 +160,7 @@ export class PerpClient {
         }
     }
 
-    getSnapshot(traderAddress?: Address, signedSize?: bigint, options?: ReadOptions): Promise<PairSnapshot> {
+    getSnapshot(traderAddress?: Address, signedSize?: bigint, options?: SnapshotReadOptions): Promise<PairSnapshot> {
         return this.query('getSnapshot', options, (config) =>
             fetchOnchainContext(this.instrumentAddress, this.expiry, config, traderAddress, signedSize, options)
         );

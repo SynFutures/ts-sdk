@@ -11,6 +11,11 @@ export interface ReadOptions {
     blockTag?: BlockTag;
 }
 
+export interface SnapshotReadOptions extends ReadOptions {
+    /** Aligned order ticks whose pearl nonces should be read in the same RPC call as the portfolio. */
+    pearlTicks?: readonly number[];
+}
+
 // Configuration types for API and RPC
 export interface ApiConfig extends HttpClientConfig {
     chainId: number;
