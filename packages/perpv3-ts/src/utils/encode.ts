@@ -1,4 +1,4 @@
-import { Hex, isAddress, padHex, toHex } from 'viem';
+import { Hex, isAddress, padHex, stringToBytes, toHex } from 'viem';
 import { EMPTY_TICK, MAX_BATCH_ORDER_COUNT, RATIO_BASE, ZERO } from '../constants';
 import { asUint128, asUint16, asUint24, asUint48 } from '../math';
 import {
@@ -7,24 +7,53 @@ import {
     type AddParam,
     type AdjustParam,
     type BatchCancelParam,
+    type BatchPlaceParam,
     type FillParam,
     type PlaceParam,
     type RemoveParam,
     type TradeParam,
 } from '../types';
 
+export interface EncodeTradeParam extends TradeParam {
+    limitStabilityFeeRatio?: number;
+    referralCode?: string;
+}
+
+export interface EncodePlaceParam extends PlaceParam {
+    referralCode?: string;
+}
+
+export interface EncodeAdjustParam extends AdjustParam {
+    referralCode?: string;
+}
+
+export interface EncodeAddParam extends AddParam {
+    referralCode?: string;
+}
+
+export interface EncodeBatchPlaceParam extends BatchPlaceParam {
+    referralCode?: string;
+}
+
 // ============================================================================
 // Exported Functions
 // ============================================================================
 
-export function encodeTradeParam(tradeParam: TradeParam): readonly [Hex, Hex] {
+export function encodeTradeParam(tradeParam: EncodeTradeParam): readonly [Hex, Hex] {
     assertIntegerRange(tradeParam.amount, 128, true, 'amount');
     return encodeParamForTradeAndPlace(tradeParam);
 }
 
-export function encodePlaceParam(placeParam: PlaceParam): readonly [Hex, Hex] {
+export function encodePlaceParam(placeParam: EncodePlaceParam): readonly [Hex, Hex] {
     assertIntegerRange(placeParam.amount, 128, false, 'amount');
-    return encodeParamForTradeAndPlace({ ...placeParam, limitTick: placeParam.tick });
+    return encodeParamForTradeAndPlace({
+        expiry: placeParam.expiry,
+        size: placeParam.size,
+        amount: placeParam.amount,
+        limitTick: placeParam.tick,
+        deadline: placeParam.deadline,
+        referralCode: placeParam.referralCode,
+    });
 }
 
 export function encodeDepositParam(token: string, quantity: bigint): Hex {
@@ -35,25 +64,27 @@ export function encodeWithdrawParam(token: string, quantity: bigint): Hex {
     return encodeParamForDepositAndWithdraw(token, quantity);
 }
 
-export function encodeAdjustParam(adjustParam: AdjustParam): readonly [Hex, Hex] {
+export function encodeAdjustParam(adjustParam: EncodeAdjustParam): readonly [Hex, Hex] {
     return encodeTradeParam({
         expiry: adjustParam.expiry,
         size: ZERO,
         amount: adjustParam.net,
         limitTick: 0,
         deadline: adjustParam.deadline,
+        referralCode: adjustParam.referralCode,
     }) as readonly [Hex, Hex];
 }
 
-export function encodeAddParam(addParam: AddParam): readonly [Hex, Hex] {
+export function encodeAddParam(addParam: EncodeAddParam): readonly [Hex, Hex] {
     validateTiming(addParam);
     assertIntegerRange(addParam.amount, 128, false, 'amount');
     assertIntegerRange(addParam.tickDeltaLower, 24, false, 'tickDeltaLower');
     assertIntegerRange(addParam.tickDeltaUpper, 24, false, 'tickDeltaUpper');
     const uTick = asUint48(addParam.limitTicks);
     assertIntegerRange(uTick, 48, false, 'limitTicks');
+    const referralBits = encodeReferralBits(addParam.referralCode);
     const combinedTick = (BigInt(uTick) << 32n) + BigInt(addParam.expiry);
-    const combinedDeadline = (BigInt(addParam.deadline) << 80n) + combinedTick;
+    const combinedDeadline = referralBits + (BigInt(addParam.deadline) << 80n) + combinedTick;
     const combinedAmount =
         (BigInt(addParam.tickDeltaLower) << 152n) + (BigInt(addParam.tickDeltaUpper) << 128n) + BigInt(addParam.amount);
 
@@ -89,14 +120,8 @@ export function encodeBatchPlaceParam({
     ticks,
     ratios,
     deadline,
-}: {
-    expiry: number;
-    size: bigint;
-    leverage: bigint;
-    ticks: number[];
-    ratios: number[];
-    deadline: number;
-}): readonly [Hex, Hex, Hex] {
+    referralCode,
+}: EncodeBatchPlaceParam): readonly [Hex, Hex, Hex] {
     if (ticks.length > MAX_BATCH_ORDER_COUNT) {
         throw Errors.encoding(`cannot place more than ${MAX_BATCH_ORDER_COUNT} orders at once`, { ticks });
     }
@@ -112,6 +137,7 @@ export function encodeBatchPlaceParam({
     assertIntegerRange(leverage, 128, false, 'leverage');
     ticks.forEach((tick) => assertIntegerRange(tick, 24, true, 'tick'));
     ratios.forEach((ratio) => assertIntegerRange(ratio, 16, false, 'ratio'));
+    const referralBits = encodeReferralBits(referralCode);
     const usize = BigInt(asUint128(size));
     const combinedSize = (usize << 128n) + leverage;
     const page2 = pad32(combinedSize);
@@ -123,7 +149,7 @@ export function encodeBatchPlaceParam({
         tmp0 += BigInt(uRatio) << BigInt(64 + 40 * i);
         tmp0 += BigInt(uTick) << BigInt(64 + 40 * i + 16);
     }
-    const page0 = padHex(toHex(tmp0), { size: 32 });
+    const page0 = padHex(toHex(referralBits + tmp0), { size: 32 });
 
     let tmp1 = ZERO;
     for (let i = 0; i < 6; i++) {
@@ -177,16 +203,43 @@ const pad32 = (value: bigint | string): Hex => {
     return padHex(hex, { size: 32 });
 };
 
-function encodeParamForTradeAndPlace(tradeParam: TradeParam): readonly [Hex, Hex] {
+function encodeReferralBits(referralCode?: string): bigint {
+    if (referralCode === undefined || referralCode === '') {
+        return 0n;
+    }
+    if (typeof referralCode !== 'string' || referralCode.length < 2) {
+        throw Errors.encoding('referralCode must contain platform and wallet prefix bytes', { referralCode });
+    }
+    const platform = referralCode.charCodeAt(0);
+    const wallet = referralCode.charCodeAt(1);
+    if (platform > 0xff || wallet > 0xff) {
+        throw Errors.encoding('referralCode prefix bytes must be uint8', { referralCode });
+    }
+    const channelBytes = stringToBytes(referralCode.slice(2));
+    if (channelBytes.length !== 6) {
+        throw Errors.encoding('referralCode channel must encode to 6 UTF-8 bytes', { referralCode });
+    }
+    let packed = (BigInt(platform) << 56n) | (BigInt(wallet) << 48n);
+    for (let i = 0; i < 6; i++) {
+        packed |= BigInt(channelBytes[i]) << BigInt((5 - i) * 8);
+    }
+    return packed << 192n;
+}
+
+function encodeParamForTradeAndPlace(tradeParam: EncodeTradeParam): readonly [Hex, Hex] {
     validateTiming(tradeParam);
     assertIntegerRange(tradeParam.size, 128, true, 'size');
     assertIntegerRange(tradeParam.limitTick, 24, true, 'limitTick');
+    const limitStabilityFeeRatio = tradeParam.limitStabilityFeeRatio ?? 0;
+    assertIntegerRange(limitStabilityFeeRatio, 16, false, 'limitStabilityFeeRatio');
+    const referralBits = encodeReferralBits(tradeParam.referralCode);
     const usize = BigInt(asUint128(tradeParam.size));
     const uAmount = BigInt(asUint128(tradeParam.amount));
     const uTick = asUint24(tradeParam.limitTick);
 
     const combinedTick = (BigInt(uTick) << 32n) + BigInt(tradeParam.expiry);
-    const combinedDeadline = (BigInt(tradeParam.deadline) << 56n) + combinedTick;
+    const combinedDeadline =
+        referralBits + (BigInt(limitStabilityFeeRatio) << 88n) + (BigInt(tradeParam.deadline) << 56n) + combinedTick;
     const combinedSize = (usize << 128n) + uAmount;
 
     const page0 = pad32(combinedDeadline);

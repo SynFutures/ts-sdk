@@ -43,3 +43,6 @@ requiring unrelated transaction-envelope fields.
 for frontend consumers. Relay options require the corresponding trader/router
 addresses. Keep sender, beneficiary and target contract distinct.
 See [transaction execution](transactions.md) for receipt and diagnostic handling.
+
+For Gelato, pass `{ route: 'router', traderAddress, routerAddress, subAccountAddress }`.
+For OneClickRouter, pass `{ route: 'oneClick', traderAddress, routerAddress }`.
