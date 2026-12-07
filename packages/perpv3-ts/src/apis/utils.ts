@@ -3,7 +3,7 @@ import {
     PairSnapshot,
     QuoteType,
     Status,
-    type Setting,
+    type SettingWithStability,
     type Amm,
     type PriceData,
     type Portfolio,
@@ -83,9 +83,10 @@ export function buildOnChainContextFromQuery(
     });
 }
 
-function normalizeSettingFromQuery(value: unknown): Setting {
+function normalizeSettingFromQuery(value: unknown): SettingWithStability {
     const raw = requireRecord(value, 'Setting');
     const param = requireRecord(raw.Param, 'Setting.Param');
+    const stabilityFeeRatioParam = param.StabilityFeeRatioParam ?? param.stabilityFeeRatioParam;
     const fundingHour = integer(raw.FundingHour, 'FundingHour');
     return {
         symbol: requireString(raw, 'Symbol'),
@@ -105,6 +106,9 @@ function normalizeSettingFromQuery(value: unknown): Setting {
             protocolFeeRatio: integer(param.ProtocolFeeRatio, 'ProtocolFeeRatio'),
             qtype: requireEnumMember<QuoteType>(QuoteType, integer(param.Qtype, 'Qtype'), 'Qtype'),
             tip: toBigIntValue(param.Tip),
+            ...(stabilityFeeRatioParam != null
+                ? { stabilityFeeRatioParam: toBigIntValue(stabilityFeeRatioParam, 'StabilityFeeRatioParam') }
+                : {}),
         },
     };
 }

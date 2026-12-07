@@ -1,10 +1,10 @@
 import { buildDepthLevels } from '../utils/depth';
 import type { Address } from 'viem';
-import { zeroAddress } from 'viem';
+import { parseAbi, zeroAddress } from 'viem';
 import { getABI } from '../abis';
 import type { IFuturesOrderBook, IFuturesOrderBookAllSteps, OrderDataFromApi } from '../apis/interfaces';
 import { alphaWadToTickDelta, ratioToWad } from '../math';
-import { RATIO_BASE, WAD } from '../constants';
+import { MAX_UINT_64, RATIO_BASE, WAD } from '../constants';
 import {
     Order,
     PairSnapshot,
@@ -17,8 +17,12 @@ import {
     type PriceData,
     type Quotation,
     type QuoteState,
+    type SettingWithStability,
 } from '../types';
 import type { ReadOptions, RpcConfig } from './config';
+
+const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
+const QUERY_SETTING_ABI = parseAbi(['function querySetting(uint256[]) view returns (uint256[])']);
 
 function rpcClient({ publicClient, chainId }: RpcConfig) {
     if (publicClient.chain && publicClient.chain.id !== chainId) {
@@ -47,17 +51,84 @@ export async function fetchOnchainContext(
     options?: ReadOptions
 ): Promise<PairSnapshot> {
     const { blockNumber, blockTag } = options ?? {};
+    const client = rpcClient(config);
+    const observerAbi = currentObserverAbi(config);
 
-    const rawContext = await rpcClient(config).readContract({
-        address: config.observer.address,
-        abi: currentObserverAbi(config),
-        functionName: 'fetchOnChainContext',
-        args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
-        blockNumber,
-        blockTag,
-    });
+    let ctx: OnchainContext;
+    let setting: SettingWithStability;
+    if (blockTag === 'pending' && config.chainId === 8453 && typeof client.multicall === 'function') {
+        const multicallAddress = client.chain?.contracts?.multicall3?.address;
+        const [contextResult, settingResult] = await client.multicall({
+            ...(multicallAddress ? { multicallAddress } : { deployless: true }),
+            allowFailure: true,
+            batchSize: 0,
+            blockTag: 'pending',
+            contracts: [
+                {
+                    address: config.observer.address,
+                    abi: observerAbi,
+                    functionName: 'fetchOnChainContext',
+                    args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
+                },
+                {
+                    address: instrumentAddress,
+                    abi: QUERY_SETTING_ABI,
+                    functionName: 'querySetting',
+                    args: [[5n]],
+                },
+            ],
+        });
+        if (contextResult.status === 'failure') {
+            throw contextResult.error;
+        }
+        ctx = contextResult.result as OnchainContext;
+        setting = ctx.setting;
+        if (setting.param.stabilityFeeRatioParam === undefined) {
+            if (settingResult.status === 'failure') {
+                throw settingResult.error;
+            }
+            const [slot5] = settingResult.result;
+            if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+            setting = {
+                ...setting,
+                param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 },
+            };
+        }
+    } else {
+        const rawContext = await client.readContract({
+            address: config.observer.address,
+            abi: observerAbi,
+            functionName: 'fetchOnChainContext',
+            args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
+            blockNumber,
+            blockTag,
+        });
 
-    const ctx = rawContext as OnchainContext;
+        ctx = rawContext as OnchainContext;
+        setting = ctx.setting;
+        if (
+            setting.param.stabilityFeeRatioParam === undefined &&
+            (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
+        ) {
+            // Base packs the uint64 rate parameters into bits 160..223 of QuoteParam at offset 5.
+            const snapshotBlock =
+                blockTag === 'pending'
+                    ? undefined
+                    : (blockNumber ?? (ctx.blockInfo.height > 0 ? BigInt(ctx.blockInfo.height) : undefined));
+            const [slot5] = await client.readContract({
+                address: instrumentAddress,
+                abi: QUERY_SETTING_ABI,
+                functionName: 'querySetting',
+                args: [[5n]],
+                ...(snapshotBlock !== undefined ? { blockNumber: snapshotBlock } : { blockTag }),
+            });
+            if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+            setting = {
+                ...setting,
+                param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 },
+            };
+        }
+    }
 
     // Normalize portfolio arrays
     const includePortfolio = traderAddress !== undefined && traderAddress !== zeroAddress;
@@ -140,7 +211,7 @@ export async function fetchOnchainContext(
     };
 
     return new PairSnapshot({
-        setting: ctx.setting,
+        setting,
         condition: ctx.condition,
         amm: ctx.amm,
         priceData,
@@ -149,6 +220,7 @@ export async function fetchOnchainContext(
         portfolio,
         quotation: signedSize !== undefined ? ctx.quotation : undefined,
         quoteState: includePortfolio ? quoteState : null,
+        isPendingBlock: blockTag === 'pending',
     });
 }
 

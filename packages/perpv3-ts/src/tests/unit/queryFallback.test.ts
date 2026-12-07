@@ -1,12 +1,14 @@
 import { describe, expect, jest, test } from '@jest/globals';
 import { mainnet } from 'viem/chains';
-import { createPublicClient, custom, encodeFunctionResult, type Address } from 'viem';
+import { createPublicClient, custom, encodeFunctionData, encodeFunctionResult, type Address } from 'viem';
 import { getABI } from '../../abis';
 import type { ApiSigner } from '../../apis/interfaces';
 import { WAD } from '../../constants';
 import { PerpClient } from '../../client';
+import { wadToSqrtX96 } from '../../math';
 import { inquireByBaseSize, type ApiConfig, type RpcConfig } from '../../queries';
-import { UserSetting } from '../../types';
+import { fetchOnchainContext } from '../../queries/rpc';
+import { QuotationWithSize, UserSetting } from '../../types';
 import { mockPublicClient } from '../helpers/viem';
 
 const CHAIN_ID = 8453;
@@ -125,14 +127,17 @@ function buildRawContext(instrument: Address, expiry: number) {
     };
 }
 
-function buildMockRpcConfig(instrument: Address, expiry: number): RpcConfig {
+function buildMockRpcConfig(instrument: Address, expiry: number, blockHeight = 0): RpcConfig {
     const rawContext = buildRawContext(instrument, expiry);
+    rawContext.blockInfo.height = blockHeight;
     const multicall = jest.fn();
     const readContract = jest.fn(async (request: unknown) => {
         const functionName = (request as { functionName?: string }).functionName;
         switch (functionName) {
             case 'fetchOnChainContext':
                 return rawContext;
+            case 'querySetting':
+                return [0n];
             case 'inquireByTick':
                 return [0n, rawContext.quotation] as const;
             case 'inquireByBase':
@@ -157,6 +162,200 @@ function buildMockRpcConfig(instrument: Address, expiry: number): RpcConfig {
         observer: { address: OBSERVER_ADDRESS, version: 'current' },
     };
 }
+
+describe('Base RPC context stability fee settings', () => {
+    const instrument = '0x0000000000000000000000000000000000000010';
+    const gate = '0x208B443983D8BcC8578e9D86Db23FbA547071270';
+    const packedParam = 4n << 40n;
+
+    test.each([0n, packedParam])('decodes setting %s at the height reported by the Observer', async (param) => {
+        const context = buildRawContext(instrument, 1);
+        Object.assign(context.setting.param, { tradingFeeRatio: 4, protocolFeeRatio: 3 });
+        Object.assign(context.blockInfo, { height: 21 });
+        const quotation = new QuotationWithSize(1n, {
+            ...context.quotation,
+            benchmark: WAD,
+            mark: WAD,
+            sqrtFairPX96: SQRT_PX96_ONE,
+            sqrtPostFairPX96: wadToSqrtX96((106n * WAD) / 100n),
+            entryNotional: 1n,
+            fee: 1n,
+        });
+        const instrumentAbi = getABI('current', 'Instrument');
+        const slot5 = (2n << 224n) | (param << 160n) | (3n << 144n) | (4n << 128n);
+        const request = jest
+            .fn<(_rpc: { method: string; params?: unknown }) => Promise<`0x${string}`>>()
+            .mockResolvedValueOnce(
+                encodeFunctionResult({
+                    abi: getABI('current', 'Observer'),
+                    functionName: 'fetchOnChainContext',
+                    result: context,
+                })
+            )
+            .mockResolvedValueOnce(
+                encodeFunctionResult({ abi: instrumentAbi, functionName: 'querySetting', result: [slot5] })
+            );
+        const publicClient = createPublicClient({ transport: custom({ request }, { retryCount: 0 }) });
+        const snapshot = await fetchOnchainContext(instrument, 1, {
+            chainId: CHAIN_ID,
+            publicClient,
+            observer: { address: OBSERVER_ADDRESS, version: 'current' },
+        });
+
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request.mock.calls[1][0]).toMatchObject({
+            method: 'eth_call',
+            params: [
+                {
+                    to: instrument,
+                    data: encodeFunctionData({ abi: instrumentAbi, functionName: 'querySetting', args: [[5n]] }),
+                },
+                '0x15',
+            ],
+        });
+        expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(param);
+        if (param !== 0n) expect(() => snapshot.validateTradeContext(quotation)).toThrow('TradeStabilityFeeLimit');
+        expect(snapshot.validateTradeContext(quotation, undefined, { limitStabilityFeeRatio: 24 })).toBeUndefined();
+        expect(snapshot.evaluateTradeStabilityFee(quotation, { limitStabilityFeeRatio: 24 })).toEqual({
+            stabilityFeeRatio: param === 0n ? 0 : 24,
+            stabilityFee: 0n,
+            totalFee: 1n,
+        });
+    });
+
+    test.each([
+        [{ blockNumber: 0n }, { blockNumber: 0n }, 21],
+        [{ blockTag: 'pending' }, { blockTag: 'pending' }, 999],
+    ] as const)('pins the Base Gate fallback using %p', async (options, expected, height) => {
+        const context = buildRawContext(instrument, 1);
+        context.setting.gate = gate;
+        context.blockInfo.height = height;
+        const readContract = jest
+            .fn<(_request: unknown) => Promise<unknown>>()
+            .mockResolvedValueOnce(context)
+            .mockResolvedValueOnce([packedParam << 160n]);
+        const snapshot = await fetchOnchainContext(
+            instrument,
+            1,
+            {
+                chainId: mainnet.id,
+                publicClient: mockPublicClient({ readContract }),
+                observer: { address: OBSERVER_ADDRESS, version: 'current' },
+            },
+            undefined,
+            undefined,
+            options
+        );
+        expect(readContract).toHaveBeenLastCalledWith(
+            expect.objectContaining({ functionName: 'querySetting', ...expected })
+        );
+        expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(packedParam);
+    });
+
+    test('batches pending Base context and querySetting([5n]) in one atomic pending multicall even with tiny batchSize', async () => {
+        const context = buildRawContext(instrument, 1);
+        context.blockInfo.height = 999; // unmined pending height must NOT be converted into blockNumber
+        const instrumentAbi = getABI('current', 'Instrument');
+        const observerResult = encodeFunctionResult({
+            abi: getABI('current', 'Observer'),
+            functionName: 'fetchOnChainContext',
+            result: context,
+        });
+        const slot5Result = encodeFunctionResult({
+            abi: instrumentAbi,
+            functionName: 'querySetting',
+            result: [packedParam << 160n],
+        });
+        const multicall3Abi = [
+            {
+                type: 'function',
+                name: 'aggregate3',
+                stateMutability: 'payable',
+                inputs: [
+                    {
+                        name: 'calls',
+                        type: 'tuple[]',
+                        components: [
+                            { name: 'target', type: 'address' },
+                            { name: 'allowFailure', type: 'bool' },
+                            { name: 'callData', type: 'bytes' },
+                        ],
+                    },
+                ],
+                outputs: [
+                    {
+                        name: 'returnData',
+                        type: 'tuple[]',
+                        components: [
+                            { name: 'success', type: 'bool' },
+                            { name: 'returnData', type: 'bytes' },
+                        ],
+                    },
+                ],
+            },
+        ] as const;
+        const request = jest.fn<(_rpc: { method: string; params?: unknown }) => Promise<`0x${string}`>>(async () =>
+            encodeFunctionResult({
+                abi: multicall3Abi,
+                functionName: 'aggregate3',
+                result: [
+                    { success: true, returnData: observerResult },
+                    { success: true, returnData: slot5Result },
+                ],
+            })
+        );
+        // Chainless client uses viem deployless multicall and batchSize: 0 overrides tiny client batchSize
+        const publicClient = createPublicClient({
+            batch: { multicall: { batchSize: 1 } },
+            transport: custom({ request }, { retryCount: 0 }),
+        });
+        const snapshot = await fetchOnchainContext(
+            instrument,
+            1,
+            {
+                chainId: CHAIN_ID,
+                publicClient,
+                observer: { address: OBSERVER_ADDRESS, version: 'current' },
+            },
+            undefined,
+            undefined,
+            { blockTag: 'pending' }
+        );
+
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0][0]).toMatchObject({
+            method: 'eth_call',
+            params: [expect.objectContaining({ data: expect.any(String) }), 'pending'],
+        });
+        expect((request.mock.calls[0][0].params as [{ to?: string }])[0].to).toBeUndefined();
+        expect(snapshot.isPendingBlock).toBe(true);
+        expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(packedParam);
+
+        // Non-Base pending read stays a direct Observer eth_call (no multicall)
+        const nonBaseRequest = jest.fn<(_rpc: { method: string; params?: unknown }) => Promise<`0x${string}`>>(
+            async () => observerResult
+        );
+        const nonBaseClient = createPublicClient({ transport: custom({ request: nonBaseRequest }, { retryCount: 0 }) });
+        const nonBaseSnapshot = await fetchOnchainContext(
+            instrument,
+            1,
+            {
+                chainId: mainnet.id,
+                publicClient: nonBaseClient,
+                observer: { address: OBSERVER_ADDRESS, version: 'current' },
+            },
+            undefined,
+            undefined,
+            { blockTag: 'pending' }
+        );
+        expect(nonBaseRequest).toHaveBeenCalledTimes(1);
+        expect(nonBaseRequest.mock.calls[0][0]).toMatchObject({
+            method: 'eth_call',
+            params: [expect.objectContaining({ to: OBSERVER_ADDRESS }), 'pending'],
+        });
+        expect(nonBaseSnapshot.isPendingBlock).toBe(true);
+    });
+});
 
 describe('PerpClient fallback (API -> rpcFallback)', () => {
     const userSetting = new UserSetting({
@@ -195,9 +394,9 @@ describe('PerpClient fallback (API -> rpcFallback)', () => {
             result: buildRawContext(ZERO_ADDRESS, 1),
         });
         const request = jest.fn(async (_rpc: { method: string; params?: unknown }) => response);
-        const publicClient = createPublicClient({ transport: custom({ request }) });
+        const publicClient = createPublicClient({ transport: custom({ request }, { retryCount: 0 }) });
         const client = new PerpClient(
-            { chainId: CHAIN_ID, publicClient, observer: { address: OBSERVER_ADDRESS, version: 'current' } },
+            { chainId: mainnet.id, publicClient, observer: { address: OBSERVER_ADDRESS, version: 'current' } },
             userSetting,
             ZERO_ADDRESS,
             1
@@ -245,14 +444,14 @@ describe('PerpClient fallback (API -> rpcFallback)', () => {
     });
 
     test('reads each latest order book level at the height returned by its context', async () => {
-        const config = buildMockRpcConfig(ZERO_ADDRESS, 1);
+        const config = buildMockRpcConfig(ZERO_ADDRESS, 1, 21);
         const client = new PerpClient(config, userSetting, ZERO_ADDRESS, 1);
         await client.getOrderBook();
         expect(config.publicClient.multicall).not.toHaveBeenCalled();
         const reads = jest.mocked(config.publicClient.readContract).mock.calls;
         expect(reads.length).toBeGreaterThan(1);
         expect(reads[0][0].functionName).toBe('fetchOnChainContext');
-        for (const [request] of reads.slice(1)) expect(request).toMatchObject({ blockNumber: 0n });
+        for (const [request] of reads.slice(1)) expect(request).toMatchObject({ blockNumber: 21n });
         await expect(client.getOrderBook(1, { blockTag: 'pending' })).rejects.toThrow('cannot be pinned');
     });
 

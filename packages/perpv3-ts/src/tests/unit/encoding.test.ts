@@ -61,6 +61,14 @@ describe('packed integer boundaries', () => {
     test.each([-(2 ** 23) - 1, 2 ** 23, 0.5])('rejects invalid tick %s', (limitTick) => {
         expect(() => encodeTradeParam({ ...trade, limitTick })).toThrow('limitTick');
     });
+    test('validates the uint16 stability fee cap and keeps legacy decodes intact', () => {
+        const input = { ...trade, limitStabilityFeeRatio: 65535 };
+        expect(decodeTradeParam(encodeTradeParam(input))).toEqual(input);
+        expect(decodeTradeParam(encodeTradeParam({ ...trade, limitStabilityFeeRatio: 0 }))).toEqual(trade);
+        for (const limitStabilityFeeRatio of [-1, 65536, 0.5]) {
+            expect(() => encodeTradeParam({ ...trade, limitStabilityFeeRatio })).toThrow('limitStabilityFeeRatio');
+        }
+    });
     test('round trips the full add field widths', () => {
         const input = {
             expiry: 1,

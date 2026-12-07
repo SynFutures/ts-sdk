@@ -10,7 +10,13 @@ import type { EncodeAddParam, EncodeBatchPlaceParam, EncodePlaceParam, EncodeTra
 
 export function decodeTradeParam(args: readonly string[]): EncodeTradeParam {
     const fields = decodeParamForTradeAndPlace(args);
-    return { ...fields, amount: asInt128(fields.amount) };
+    const offset = EXPIRY_LENGTH + TICK_LENGTH + DEADLINE_LENGTH;
+    const limitStabilityFeeRatio = pickNumber(bytes32ToBigInt(args[0]), offset, offset + RATIO_LENGTH);
+    return {
+        ...fields,
+        amount: asInt128(fields.amount),
+        ...(limitStabilityFeeRatio !== 0 ? { limitStabilityFeeRatio } : {}),
+    };
 }
 
 export function decodeDepositParam(arg: string): { token: string; quantity: bigint } {
