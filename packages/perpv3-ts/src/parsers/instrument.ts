@@ -29,8 +29,12 @@ import {
 } from '../utils/decode';
 import type { ParserDeps } from './types';
 import { RATIO_BASE } from '../constants';
-import { CURRENT_INSTRUMENT_ABI } from '../abis';
+import { BASE_INSTRUMENT_ABI, CURRENT_INSTRUMENT_ABI, getABI } from '../abis';
 import { asInt128, tickToWad, wdiv } from '../math';
+
+type InstrumentAbi = typeof BASE_INSTRUMENT_ABI | typeof CURRENT_INSTRUMENT_ABI;
+type NetworkParserDeps = ParserDeps & { chainId: number };
+type InstrumentParser = ContractParser<InstrumentAbi> | ContractParser<typeof CURRENT_INSTRUMENT_ABI>;
 
 function stringifyArgs(values: readonly unknown[]): string {
     return values.map((value) => String(value)).join(', ');
@@ -137,6 +141,7 @@ type InstrumentQuoteParam = {
     tradingFeeRatio: number;
     protocolFeeRatio: number;
     qtype: number;
+    stabilityFeeRatioParam?: bigint;
     tip: bigint;
 };
 
@@ -155,6 +160,9 @@ function formatInstrumentQuoteParam(param: InstrumentQuoteParam): string {
         `minMarginAmount: ${formatWad(param.minMarginAmount)}`,
         `tradingFeeRatio: ${formatRatio(param.tradingFeeRatio)}`,
         `protocolFeeRatio: ${formatRatio(param.protocolFeeRatio)}`,
+        ...(param.stabilityFeeRatioParam === undefined
+            ? []
+            : [`stabilityFeeRatioParam: ${param.stabilityFeeRatioParam}`]),
         `qtype: ${param.qtype}`,
         `tip: ${formatWad(param.tip)}`,
     ].join(', ');
@@ -423,9 +431,7 @@ const instrumentErrorParsers: ErrorParserMap = {
     },
 };
 
-export function createInstrumentTransactionParsers(
-    deps?: ParserDeps
-): TransactionParserMap<typeof CURRENT_INSTRUMENT_ABI> {
+export function createInstrumentTransactionParsers(deps?: ParserDeps): TransactionParserMap<InstrumentAbi> {
     const formatTarget = (target: Address) => formatAddress(target, deps);
     return {
         add({ args: [packed] }) {
@@ -492,14 +498,7 @@ export function createInstrumentTransactionParsers(
         },
         async setQuoteParam({ args }) {
             const [param] = args;
-            const paramStr = [
-                `minMarginAmount: ${formatWad(param.minMarginAmount)}`,
-                `tradingFeeRatio: ${formatRatio(param.tradingFeeRatio)}`,
-                `protocolFeeRatio: ${formatRatio(param.protocolFeeRatio)}`,
-                `qtype: ${param.qtype}`,
-                `tip: ${formatWad(param.tip)}`,
-            ].join(', ');
-            return `setQuoteParam(param: { ${paramStr} })`;
+            return `setQuoteParam(param: { ${formatInstrumentQuoteParam(param)} })`;
         },
         async setLeverage({ args }) {
             const [initialMarginRatio, maintenanceMarginRatio] = args;
@@ -544,7 +543,7 @@ export function createInstrumentTransactionParsers(
     };
 }
 
-export function createInstrumentEventParsers(deps?: ParserDeps): EventParserMap<typeof CURRENT_INSTRUMENT_ABI> {
+export function createInstrumentEventParsers(deps?: ParserDeps): EventParserMap<InstrumentAbi> {
     return {
         async Add({ args }) {
             const { expiry, trader, tickLower, tickUpper, range } = args;
@@ -751,9 +750,11 @@ export function createInstrumentEventParsers(deps?: ParserDeps): EventParserMap<
     };
 }
 
-export function createInstrumentParser(deps?: ParserDeps): ContractParser<typeof CURRENT_INSTRUMENT_ABI> {
+export function createInstrumentParser(deps: NetworkParserDeps): ContractParser<InstrumentAbi>;
+export function createInstrumentParser(deps?: ParserDeps): ContractParser<typeof CURRENT_INSTRUMENT_ABI>;
+export function createInstrumentParser(deps?: ParserDeps & { chainId?: number }): InstrumentParser {
     return createContractParser({
-        abi: CURRENT_INSTRUMENT_ABI,
+        abi: deps?.chainId === undefined ? CURRENT_INSTRUMENT_ABI : getABI(deps.chainId, 'Instrument'),
         transactions: createInstrumentTransactionParsers(deps),
         events: createInstrumentEventParsers(deps),
         errors: instrumentErrorParsers,
@@ -766,7 +767,7 @@ export function createInstrumentParser(deps?: ParserDeps): ContractParser<typeof
     });
 }
 
-export function createFrontendInstrumentEventParsers(): EventParserMap<typeof CURRENT_INSTRUMENT_ABI> {
+export function createFrontendInstrumentEventParsers(): EventParserMap<InstrumentAbi> {
     return {
         Add({ args }) {
             const { tickLower, tickUpper, range } = args;
@@ -826,10 +827,12 @@ export function createFrontendInstrumentEventParsers(): EventParserMap<typeof CU
     };
 }
 
-export function createFrontendInstrumentParser(deps?: ParserDeps): ContractParser<typeof CURRENT_INSTRUMENT_ABI> {
-    const baseParser = createInstrumentParser(deps);
+export function createFrontendInstrumentParser(deps: NetworkParserDeps): ContractParser<InstrumentAbi>;
+export function createFrontendInstrumentParser(deps?: ParserDeps): ContractParser<typeof CURRENT_INSTRUMENT_ABI>;
+export function createFrontendInstrumentParser(deps?: ParserDeps & { chainId?: number }): InstrumentParser {
+    const baseParser = createInstrumentParser({ ...deps, chainId: deps?.chainId ?? 143 });
     const eventParser = createContractParser({
-        abi: CURRENT_INSTRUMENT_ABI,
+        abi: baseParser.abi,
         events: createFrontendInstrumentEventParsers(),
         parseEventFallback(event) {
             return JSON.stringify({ eventName: event.eventName });
@@ -837,7 +840,7 @@ export function createFrontendInstrumentParser(deps?: ParserDeps): ContractParse
     });
 
     return {
-        abi: CURRENT_INSTRUMENT_ABI,
+        abi: baseParser.abi,
         parseTransaction: baseParser.parseTransaction,
         parseEvent: eventParser.parseEvent,
         parseError: baseParser.parseError,

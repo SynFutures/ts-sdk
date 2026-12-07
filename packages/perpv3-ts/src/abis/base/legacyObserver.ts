@@ -1,6 +1,6 @@
 // Compiled from Observer.sol at v3-contracts d8cb92db6.
 
-export const BASE_OBSERVER_ABI = [
+export const BASE_LEGACY_OBSERVER_ABI = [
     {
         type: 'constructor',
         stateMutability: 'nonpayable',

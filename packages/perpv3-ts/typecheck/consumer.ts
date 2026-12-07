@@ -29,6 +29,8 @@ import {
 import { createGateParser } from '@synfutures/perpv3-ts/parsers';
 import { contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
 
+const deployedBaseInstrument: typeof BASE_INSTRUMENT_ABI = getABI(8453, 'Instrument');
+encodeFunctionData({ abi: deployedBaseInstrument, functionName: 'setLeverage', args: [500, 250] });
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
 if (!selectedGate.length) throw new Error('Missing current Gate ABI');
 const gateNames: string[] = CURRENT_GATE_ABI.map((entry) => entry.name.toLowerCase());

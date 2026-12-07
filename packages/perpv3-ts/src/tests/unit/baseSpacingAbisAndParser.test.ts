@@ -24,6 +24,8 @@ import {
     BASE_INSTRUMENT_ABI,
     BASE_INSTRUMENT_EVENTS_ABI,
     BASE_OBSERVER_ABI,
+    BASE_LEGACY_OBSERVER_ABI,
+    CURRENT_OBSERVER_ABI,
     CURRENT_GATE_ABI,
     CURRENT_INSTRUMENT_ABI,
     CURRENT_INSTRUMENT_EVENTS_ABI,
@@ -125,7 +127,7 @@ const abiBaselines = [
     },
     {
         contract: 'Observer',
-        base: BASE_OBSERVER_ABI,
+        base: BASE_LEGACY_OBSERVER_ABI,
         legacy: LEGACY_OBSERVER_ABI,
         baseFingerprint: 'efe5e721c601f9fb2d6e522deb6ca2e36552bfba10ae072649d98d6eacd9cc9c',
         legacy101Count: 27,
@@ -204,6 +206,20 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
                 expect(legacy.filter((item) => additionSignatures.has(abiSignature(item)))).toEqual(additions);
             }
         );
+
+        test('resolves the deployed contracts by chain and keeps the old Observer explicit', () => {
+            expect(getABI(8453, 'Gate')).toBe(BASE_GATE_ABI);
+            expect(getABI(8453, 'Instrument')).toBe(BASE_INSTRUMENT_ABI);
+            expect(getABI(getPerpInfo(8453).gate, 'Gate')).toBe(BASE_GATE_ABI);
+            expect(getABI(8453, 'Observer')).toBe(BASE_OBSERVER_ABI);
+            expect(BASE_OBSERVER_ABI).toBe(CURRENT_OBSERVER_ABI);
+            expect(
+                BASE_LEGACY_OBSERVER_ABI.some((entry) => entry.type === 'function' && entry.name === 'getSetting')
+            ).toBe(true);
+            expect(getABI(143, 'Instrument')).toBe(CURRENT_INSTRUMENT_ABI);
+            expect(getABI(10143, 'Gate')).toBe(CURRENT_GATE_ABI);
+            expect(() => getABI(1, 'Gate')).toThrow('Unsupported ABI deployment');
+        });
 
         test('exports Base market aliases and omits Blast methods from the Base ABIs', () => {
             expect(rootEntry.BASE_CEX_MARKET_ABI).toBe(BASE_CEX_MARKET_ABI);
@@ -360,6 +376,29 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
             );
             expect(instEvents).toEqual(expect.arrayContaining(['PlacePaused', 'UpdateDisableOrderRebate']));
         });
+    });
+
+    test('decodes the six-field Base UpdateParam receipt through the public parser', async () => {
+        const parser = createInstrumentParser({ chainId: 8453 });
+        const event = BASE_INSTRUMENT_EVENTS_ABI.find((item) => item.name === 'UpdateParam')!;
+        const param = {
+            minMarginAmount: 1n,
+            tradingFeeRatio: 2,
+            protocolFeeRatio: 3,
+            stabilityFeeRatioParam: 987654321n,
+            qtype: 1,
+            tip: 4n,
+        };
+        const log = decodeEventLog({
+            abi: parser.abi,
+            eventName: 'UpdateParam',
+            topics: [toEventSelector(event)],
+            data: encodeAbiParameters(event.inputs, [param]),
+        });
+        expect(log.args).toEqual({ param });
+        expect(await parser.parseEvent?.({ eventName: 'UpdateParam', args: { param } })).toContain(
+            'stabilityFeeRatioParam: 987654321'
+        );
     });
 
     test('decodes and formats the Gate InvalidForwarderContext error', async () => {
