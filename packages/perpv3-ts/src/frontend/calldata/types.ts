@@ -61,7 +61,9 @@ export type TransactionRoute =
 
 export type CalldataRoute = TransactionRoute | OneClickRouterRoute;
 
-export type CancelOrderEncodingOptions = CalldataRoute & { maxCancelCount?: number };
+export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number };
+
+export type CancelOrderCalldataOptions = CalldataRoute & { maxCancelCount?: number };
 
 export interface InstrumentEncodingBaseParam {
     instrument: ContractDeployment;
@@ -113,7 +115,7 @@ export interface CancelOrderEncodingParam extends InstrumentEncodingBaseParam {
 }
 
 export interface CancelOrderEncoder {
-    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderEncodingOptions): TransactionParam;
+    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderCalldataOptions): TransactionParam;
 }
 
 /**

@@ -23,7 +23,7 @@ import type {
     AddLiquidityEncodingParam,
     AdjustMarginEncodingParam,
     BatchPlaceScaledLimitOrderEncodingParam,
-    CancelOrderEncodingOptions,
+    CancelOrderCalldataOptions,
     CancelOrderEncodingParam,
     CrossLimitOrderEncodingParam,
     FillLimitOrderEncodingParam,
@@ -147,7 +147,7 @@ export function encodeLimitOrderTransaction(param: LimitOrderEncodingParam, opti
 
 export function encodeCancelOrderTransaction(
     param: CancelOrderEncodingParam,
-    options?: CancelOrderEncodingOptions
+    options?: CancelOrderCalldataOptions
 ): TransactionParam {
     const { maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
     if (!Number.isInteger(maxCancelCount) || maxCancelCount < 1 || maxCancelCount > MAX_CANCEL_ORDER_COUNT) {

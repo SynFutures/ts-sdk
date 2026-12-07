@@ -20,7 +20,7 @@ import type {
     SignedPermit,
     ApproveEncodingParam,
     BatchPlaceScaledLimitOrderEncodingParam,
-    CancelOrderEncodingOptions,
+    CancelOrderCalldataOptions,
     CancelOrderEncodingParam,
     CrossLimitOrderEncodingParam,
     DepositEncodingParam,
@@ -45,7 +45,7 @@ export class ContractCallEncoder implements IContractCallEncoder {
         return encodeLimitOrderTransaction(param, options);
     }
 
-    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderEncodingOptions): TransactionParam {
+    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderCalldataOptions): TransactionParam {
         return encodeCancelOrderTransaction(param, options);
     }
 

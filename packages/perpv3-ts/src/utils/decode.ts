@@ -1,4 +1,4 @@
-import { Address, bytesToString, padHex, toHex } from 'viem';
+import { Address, padHex, toHex } from 'viem';
 import { EMPTY_TICK, MAX_INT_24, ONE } from '../constants';
 import { asInt24, asInt128 } from '../math';
 import { Errors, MAX_CANCEL_ORDER_COUNT, type FillParam, type RemoveParam } from '../types';
@@ -210,6 +210,8 @@ function pickAddress(value: bigint, from: number, to: number): string {
     return padHex(toHex(pickBigInt(value, from, to)), { size: 20 });
 }
 
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+
 function decodeReferralBits(value: bigint): string | undefined {
     const packed = pickBigInt(value, REFERRAL_CODE_OFFSET, REFERRAL_CODE_OFFSET + REFERRAL_CODE_LENGTH);
     if (packed === 0n) {
@@ -221,7 +223,15 @@ function decodeReferralBits(value: bigint): string | undefined {
     for (let i = 0; i < 6; i++) {
         channelBytes[i] = Number((packed >> BigInt((5 - i) * 8)) & 0xffn);
     }
-    return String.fromCharCode(platform, wallet) + bytesToString(channelBytes);
+    let channel: string;
+    try {
+        channel = utf8FatalDecoder.decode(channelBytes);
+    } catch {
+        throw Errors.encoding('referralCode channel must be valid UTF-8', {
+            referralCode: toHex(packed, { size: 8 }),
+        });
+    }
+    return String.fromCharCode(platform, wallet) + channel;
 }
 
 function decodeParamForTradeAndPlace(args: readonly string[]): EncodeTradeParam {

@@ -1,6 +1,6 @@
 # PR #68 — Gate native ETH and OneClickRouter calldata
 
-[SynFutures/ts-sdk PR #68](https://github.com/SynFutures/ts-sdk/pull/68) targets `main` from `fix/native-eth-and-oneclick-calldata`. Tier 2 Re-entry #1 is recorded on top of `11a328279502ab72d859065a5b06774d5654b411` against `origin/main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`).
+[SynFutures/ts-sdk PR #68](https://github.com/SynFutures/ts-sdk/pull/68) targets `main` from `fix/native-eth-and-oneclick-calldata`. Tier 2 Re-entry #2 is recorded on top of `b32e1758a86f36ed1a76989c32cdf475244cbca7` against `origin/main` (`798c6c8a3c9836769a7a053cab97806ace0172c3`).
 
 ## Behavior
 
@@ -34,7 +34,7 @@ The following production diffs are generated against `origin/main`.
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata.ts b/packages/perpv3-ts/src/frontend/calldata.ts
-index f98789b..9756bc9 100644
+index f98789b..1733929 100644
 --- a/packages/perpv3-ts/src/frontend/calldata.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata.ts
 @@ -15,5 +15,5 @@ import {
@@ -44,7 +44,14 @@ index f98789b..9756bc9 100644
 +    CalldataRoute,
      AddLiquidityEncodingParam,
      AdjustMarginEncodingParam,
-@@ -38,9 +38,9 @@ export * from './calldata/types';
+@@ -21,5 +21,5 @@ import type {
+     ApproveEncodingParam,
+     BatchPlaceScaledLimitOrderEncodingParam,
+-    CancelOrderEncodingOptions,
++    CancelOrderCalldataOptions,
+     CancelOrderEncodingParam,
+     CrossLimitOrderEncodingParam,
+@@ -38,17 +38,17 @@ export * from './calldata/types';
 
  export class ContractCallEncoder implements IContractCallEncoder {
 -    encodeMarketOrder(param: MarketOrderEncodingParam, options?: TransactionRoute): TransactionParam {
@@ -56,7 +63,10 @@ index f98789b..9756bc9 100644
 +    encodeLimitOrder(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam {
          return encodeLimitOrderTransaction(param, options);
      }
-@@ -50,5 +50,5 @@ export class ContractCallEncoder implements IContractCallEncoder {
+
+-    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderEncodingOptions): TransactionParam {
++    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderCalldataOptions): TransactionParam {
+         return encodeCancelOrderTransaction(param, options);
      }
 
 -    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: TransactionRoute): TransactionParam {
@@ -267,7 +277,7 @@ index 7a4cd83..c30aa46 100644
 +    };
 +}
 diff --git a/packages/perpv3-ts/src/frontend/calldata/types.ts b/packages/perpv3-ts/src/frontend/calldata/types.ts
-index 07adc60..af81a3a 100644
+index 07adc60..bf0e311 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/types.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/types.ts
 @@ -3,4 +3,11 @@ import type { Address, Hex } from 'viem';
@@ -282,13 +292,9 @@ index 07adc60..af81a3a 100644
 +
  /**
   * Transaction parameters returned by all encoding methods
-@@ -15,10 +22,45 @@ export interface TransactionParam {
+@@ -15,11 +22,48 @@ export interface TransactionParam {
  }
 
--export type TransactionRoute =
--    | { route: 'direct'; traderAddress?: never; routerAddress?: never; subAccountAddress?: never }
--    | { route: 'for'; traderAddress: Address; routerAddress?: never; subAccountAddress?: never }
--    | { route: 'router'; traderAddress: Address; routerAddress: Address; subAccountAddress: Address };
 +export type RouterType = 'oneClick' | 'gelato';
 +
 +export type OneClickRouterRoute = {
@@ -309,9 +315,11 @@ index 07adc60..af81a3a 100644
 +};
 +
 +export type RouterRoute = OneClickRouterRoute | GelatoRouterRoute;
-
--export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number };
-+export type TransactionRoute =
++
+ export type TransactionRoute =
+-    | { route: 'direct'; traderAddress?: never; routerAddress?: never; subAccountAddress?: never }
+-    | { route: 'for'; traderAddress: Address; routerAddress?: never; subAccountAddress?: never }
+-    | { route: 'router'; traderAddress: Address; routerAddress: Address; subAccountAddress: Address };
 +    | {
 +          route: 'direct';
 +          routerType?: never;
@@ -329,11 +337,14 @@ index 07adc60..af81a3a 100644
 +    | GelatoRouterRoute;
 +
 +export type CalldataRoute = TransactionRoute | OneClickRouterRoute;
-+
-+export type CancelOrderEncodingOptions = CalldataRoute & { maxCancelCount?: number };
 
+ export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number };
+
++export type CancelOrderCalldataOptions = CalldataRoute & { maxCancelCount?: number };
++
  export interface InstrumentEncodingBaseParam {
-@@ -37,8 +79,10 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
+     instrument: ContractDeployment;
+@@ -37,8 +81,10 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
      limitTick: number;
      userSetting: UserSetting;
 +    limitStabilityFeeRatio?: number;
@@ -345,7 +356,7 @@ index 07adc60..af81a3a 100644
 +    encodeMarketOrder(param: MarketOrderEncodingParam, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -53,8 +97,9 @@ export interface LimitOrderEncodingParam extends InstrumentEncodingBaseParam {
+@@ -53,8 +99,9 @@ export interface LimitOrderEncodingParam extends InstrumentEncodingBaseParam {
      tick: number;
      userSetting: UserSetting;
 +    referralCode?: string;
@@ -356,7 +367,14 @@ index 07adc60..af81a3a 100644
 +    encodeLimitOrder(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -80,8 +125,9 @@ export interface AdjustMarginEncodingParam extends InstrumentEncodingBaseParam {
+@@ -69,5 +116,5 @@ export interface CancelOrderEncodingParam extends InstrumentEncodingBaseParam {
+
+ export interface CancelOrderEncoder {
+-    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderEncodingOptions): TransactionParam;
++    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderCalldataOptions): TransactionParam;
+ }
+
+@@ -80,8 +127,9 @@ export interface AdjustMarginEncodingParam extends InstrumentEncodingBaseParam {
      margin: bigint; // Margin amount to adjust, netSize: param.margin * sideSign(by transferIn)
      userSetting: UserSetting;
 +    referralCode?: string;
@@ -367,20 +385,20 @@ index 07adc60..af81a3a 100644
 +    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -97,4 +143,5 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
+@@ -97,4 +145,5 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
      ratios: number[]; // Size distribution ratios (must sum to 10000)
      userSetting: UserSetting;
 +    referralCode?: string;
  }
 
-@@ -102,5 +149,5 @@ export interface BatchPlaceScaledLimitOrderEncoder {
+@@ -102,5 +151,5 @@ export interface BatchPlaceScaledLimitOrderEncoder {
      encodeBatchPlaceScaledLimitOrder(
          param: BatchPlaceScaledLimitOrderEncodingParam,
 -        options?: TransactionRoute
 +        options?: CalldataRoute
      ): TransactionParam;
  }
-@@ -119,8 +166,15 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
+@@ -119,8 +168,15 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
      orderMargin: bigint; // Margin for limit order
      userSetting: UserSetting;
 +    limitStabilityFeeRatio?: number;
@@ -397,7 +415,7 @@ index 07adc60..af81a3a 100644
 +    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -148,8 +202,9 @@ export interface AddLiquidityEncodingParam extends InstrumentEncodingBaseParam {
+@@ -148,8 +204,9 @@ export interface AddLiquidityEncodingParam extends InstrumentEncodingBaseParam {
      limitTicks: number; // use encodeLiquidityLimitTicks to get it from sqrtPX96 and slippage
      userSetting: UserSetting;
 +    referralCode?: string;
@@ -408,21 +426,21 @@ index 07adc60..af81a3a 100644
 +    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -166,5 +221,5 @@ export interface RemoveLiquidityEncodingParam extends InstrumentEncodingBasePara
+@@ -166,5 +223,5 @@ export interface RemoveLiquidityEncodingParam extends InstrumentEncodingBasePara
 
  export interface RemoveLiquidityEncoder {
 -    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: TransactionRoute): TransactionParam;
 +    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -186,5 +241,5 @@ export interface DepositEncodingParam {
+@@ -186,5 +243,5 @@ export interface DepositEncodingParam {
 
  export interface DepositEncoder {
 -    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: TransactionRoute): TransactionParam;
 +    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: CalldataRoute): TransactionParam;
  }
 
-@@ -198,9 +253,5 @@ export interface WithdrawEncodingParam {
+@@ -198,9 +255,5 @@ export interface WithdrawEncodingParam {
 
  export interface WithdrawEncoder {
 -    encodeWithdraw(
@@ -605,7 +623,7 @@ index 088a988..67ecb08 100644
 
 ```diff
 diff --git a/packages/perpv3-ts/src/frontend/calldata/instrument.ts b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
-index 671aa82..19296f0 100644
+index 671aa82..84b4453 100644
 --- a/packages/perpv3-ts/src/frontend/calldata/instrument.ts
 +++ b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
 @@ -1,17 +1,5 @@
@@ -628,7 +646,7 @@ index 671aa82..19296f0 100644
 +import { Errors, ErrorCode, MAX_CANCEL_ORDER_COUNT, Side, type FillParam, type RemoveParam } from '../../types';
  import {
      encodeAddParam,
-@@ -23,8 +11,14 @@ import {
+@@ -23,12 +11,18 @@ import {
      encodeRemoveParam,
      encodeTradeParam,
 +    type EncodeAddParam,
@@ -645,6 +663,11 @@ index 671aa82..19296f0 100644
 +    RouterRoute,
      AddLiquidityEncodingParam,
      AdjustMarginEncodingParam,
+     BatchPlaceScaledLimitOrderEncodingParam,
+-    CancelOrderEncodingOptions,
++    CancelOrderCalldataOptions,
+     CancelOrderEncodingParam,
+     CrossLimitOrderEncodingParam,
 @@ -57,35 +51,19 @@ function encodeInstrumentMulticall(instrumentAddress: Address, callDatas: readon
 
  function encodeRouterBatchTransaction(
@@ -741,8 +764,11 @@ index 671aa82..19296f0 100644
 -            traderAddress,
              encodeFunctionData({
                  abi: getABI(param.instrument.version, 'Instrument'),
-@@ -173,5 +150,5 @@ export function encodeCancelOrderTransaction(
-     options?: CancelOrderEncodingOptions
+@@ -171,7 +148,7 @@ export function encodeLimitOrderTransaction(
+ export function encodeCancelOrderTransaction(
+     param: CancelOrderEncodingParam,
+-    options?: CancelOrderEncodingOptions
++    options?: CancelOrderCalldataOptions
  ): TransactionParam {
 -    const { subAccountAddress, routerAddress, maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
 +    const { maxCancelCount = MAX_CANCEL_ORDER_COUNT } = options || {};
@@ -920,12 +946,10 @@ index 671aa82..19296f0 100644
 
 ```diff
 diff --git a/packages/perpv3-ts/src/utils/decode.ts b/packages/perpv3-ts/src/utils/decode.ts
-index 1465c81..2e3e7ae 100644
+index 1465c81..a8a90c2 100644
 --- a/packages/perpv3-ts/src/utils/decode.ts
 +++ b/packages/perpv3-ts/src/utils/decode.ts
-@@ -1,15 +1,7 @@
--import { Address, padHex, toHex } from 'viem';
-+import { Address, bytesToString, padHex, toHex } from 'viem';
+@@ -2,14 +2,6 @@ import { Address, padHex, toHex } from 'viem';
  import { EMPTY_TICK, MAX_INT_24, ONE } from '../constants';
  import { asInt24, asInt128 } from '../math';
 -import {
@@ -1015,10 +1039,12 @@ index 1465c81..2e3e7ae 100644
 +const REFERRAL_CODE_LENGTH = 64;
  const RATIO_LENGTH = 16;
  const LEVERAGE_LENGTH = 128;
-@@ -204,5 +211,19 @@ function pickAddress(value: bigint, from: number, to: number): string {
+@@ -204,5 +211,29 @@ function pickAddress(value: bigint, from: number, to: number): string {
  }
 
 -function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
++const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
++
 +function decodeReferralBits(value: bigint): string | undefined {
 +    const packed = pickBigInt(value, REFERRAL_CODE_OFFSET, REFERRAL_CODE_OFFSET + REFERRAL_CODE_LENGTH);
 +    if (packed === 0n) {
@@ -1030,13 +1056,21 @@ index 1465c81..2e3e7ae 100644
 +    for (let i = 0; i < 6; i++) {
 +        channelBytes[i] = Number((packed >> BigInt((5 - i) * 8)) & 0xffn);
 +    }
-+    return String.fromCharCode(platform, wallet) + bytesToString(channelBytes);
++    let channel: string;
++    try {
++        channel = utf8FatalDecoder.decode(channelBytes);
++    } catch {
++        throw Errors.encoding('referralCode channel must be valid UTF-8', {
++            referralCode: toHex(packed, { size: 8 }),
++        });
++    }
++    return String.fromCharCode(platform, wallet) + channel;
 +}
 +
 +function decodeParamForTradeAndPlace(args: readonly string[]): EncodeTradeParam {
      if (args.length !== 2) {
          throw Errors.encoding('invalid args length for trade and place', { args });
-@@ -214,5 +235,7 @@ function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
+@@ -214,5 +245,7 @@ function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
      const expiry = pickNumber(value1, offset, (offset += EXPIRY_LENGTH));
      const limitTick = asInt24(pickNumber(value1, offset, (offset += TICK_LENGTH)));
 -    const deadline = pickNumber(value1, offset, offset + DEADLINE_LENGTH);
@@ -1045,7 +1079,7 @@ index 1465c81..2e3e7ae 100644
 +    const referralCode = decodeReferralBits(value1);
 
      offset = 0;
-@@ -221,4 +244,12 @@ function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
+@@ -221,4 +254,12 @@ function decodeParamForTradeAndPlace(args: readonly string[]): TradeParam {
      const size = asInt128(pickBigInt(value2, offset, offset + SIZE_LENGTH));
 
 -    return { expiry, size, amount, limitTick, deadline };
@@ -1238,7 +1272,8 @@ The original draft reported 437 unit tests and 28 Anvil tests passing. Round 1 a
 - **2026-12-06 20:52–21:19** — Initial implementation (`a374a66484e8ce574f3808314cd35c7215e85255`) and tracker (`92f7cfa371a7346aec5c5a91856f844bd9e4ffcd`) opened Draft [PR #68](https://github.com/SynFutures/ts-sdk/pull/68).
 - **2026-12-06 22:25** — Tier 1 Round 1 (`4b16334af3c723a6297145bc6558879b3cb11bd2`) restored legacy Gelato `encodeCrossLimitOrder` `route: 'for'` inner multicall, added Gate parser sentinel handling, fixed multibyte UTF-8 channel length validation, and added pinned-bytecode Anvil `oneClickRouterCalldata.test.ts`.
 - **2026-12-06 23:03–23:33** — Tier 1 Round 2 review ([#6211356856](https://github.com/SynFutures/ts-sdk/pull/68#pullrequestreview-6211356856), comment `4817335878`) noted that widening `route: 'router'` to `OneClickRouterRoute | GelatoRouterRoute` widened `route.subAccountAddress` to `Address | undefined` after `if (route.route === 'router')`. Landed `11a328279502ab72d859065a5b06774d5654b411` keeping `route: 'router'` dedicated to Gelato (`subAccountAddress: Address`) and giving OneClick `route: 'oneClick'`.
-- **2026-12-07 08:53–08:58** — Tier 2 `gpt-6.2-astra` review ([#6211582822](https://github.com/SynFutures/ts-sdk/pull/68#pullrequestreview-6211582822), comments `4817471724`, `4817471726`, `4817471728`) caught 3 `[P2]`s: (1) adding `OneClickRouterRoute` into `TransactionRoute` broke 1.0.1 exclusion narrowing — kept `TransactionRoute` strictly `'direct' | 'for' | GelatoRouterRoute` and exported `CalldataRoute = TransactionRoute | OneClickRouterRoute` across all encoders + `typecheck/consumer.ts`; (2) `decodeTradeParam`/`decodePlaceParam`/`decodeAddParam`/`decodeBatchPlaceParam` dropped nonzero `limitStabilityFeeRatio` and `referralCode` — added round-trip decoding (omitting keys when zero) and byte-for-byte `encode*(decode*(words))` tests; (3) `Gate` `parseEvent` `Deposit`/`Withdraw` bypassed `isNative(quote, deps)` — updated both event branches to format `NATIVE` without calling `getTokenInfo`.
+- **2026-12-07 08:53–09:07** — Tier 2 `gpt-6.2-astra` review ([#6211582822](https://github.com/SynFutures/ts-sdk/pull/68#pullrequestreview-6211582822), comments `4817471724`, `4817471726`, `4817471728`) caught 3 `[P2]`s, fixed in `b32e1758a86f36ed1a76989c32cdf475244cbca7`: (1) kept `TransactionRoute` strictly `'direct' | 'for' | GelatoRouterRoute` and exported `CalldataRoute`; (2) added round-trip `limitStabilityFeeRatio` and `referralCode` decoding in `utils/decode.ts`; (3) updated `Gate` `parseEvent` `Deposit`/`Withdraw` branches to format `NATIVE` via `isNative(quote, deps)`.
+- **2026-12-07 09:11–09:14** — Tier 2 Re-confirmation `gpt-6.2-astra` review ([#6214420391](https://github.com/SynFutures/ts-sdk/pull/68#pullrequestreview-6214420391), comments `4819885187`, `4819885189`) caught 2 final `[P2]`s: (1) kept `CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number }` unchanged for 1.0.1 exclusion narrowing and exported `CancelOrderCalldataOptions = CalldataRoute & { maxCancelCount?: number }` for `encodeCancelOrder` + verified in `typecheck/consumer.ts`; (2) replaced `bytesToString` with `new TextDecoder('utf-8', { fatal: true })` in `decodeReferralBits` so malformed UTF-8 referral channel bytes throw `ParamsEncodeError` instead of substituting `U+FFFD`.
 
 ## Lessons learned from cross-AI reviews
 

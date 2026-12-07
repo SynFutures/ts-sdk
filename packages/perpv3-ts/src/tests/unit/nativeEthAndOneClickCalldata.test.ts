@@ -7,6 +7,7 @@ import {
     isGateNativeToken,
     normalizeGateTokenAddress,
     type CalldataRoute,
+    type CancelOrderEncodingOptions,
     type TransactionRoute,
 } from '../../frontend';
 import { GATE_NATIVE_TOKEN_ADDRESS, ONE_CLICK_ROUTER_EXECUTE_ABI } from '../../index';
@@ -575,8 +576,17 @@ describe('S2: OneClickRouter.execute instrument routing and CrossLimitOrder mult
             }
             return undefined;
         };
+        const narrowLegacyCancelOptions = (o: CancelOrderEncodingOptions): Address | null => {
+            if (o.route === 'direct' || o.route === 'for') {
+                return null;
+            }
+            const sub: Address = o.subAccountAddress;
+            return sub;
+        };
         expect(narrowLegacyTransactionRoute(gelatoRoute)).toBe(subAccountAddress);
         expect(narrowLegacyTransactionRoute({ route: 'direct' })).toBeNull();
+        expect(narrowLegacyCancelOptions({ ...gelatoRoute, maxCancelCount: 4 })).toBe(subAccountAddress);
+        expect(narrowLegacyCancelOptions({ route: 'direct', maxCancelCount: 4 })).toBeNull();
         expect(narrowCalldataRoute(gelatoRoute)).toBe(subAccountAddress);
         expect(narrowCalldataRoute(oneClickRoute)).toBeUndefined();
 
@@ -827,6 +837,43 @@ describe('S2: referralCode and Base limitStabilityFeeRatio bit-packing', () => {
         const decoded = decodeTradeParam(encoded);
         expect(decoded.referralCode).toBe('ABé1234');
         expect(encodeTradeParam(decoded)).toEqual(encoded);
+    });
+
+    it('rejects malformed UTF-8 bytes in packed referralCode channel when decoding', () => {
+        const invalidReferralPrefix = 0x4142ff3132333435n << 192n;
+        const withInvalidReferral = (word: Hex): Hex =>
+            `0x${((BigInt(word) & ((1n << 192n) - 1n)) | invalidReferralPrefix).toString(16).padStart(64, '0')}`;
+
+        const trade = encodeTradeParam({ expiry: PERP_EXPIRY, size: 1n, amount: 1n, limitTick: 0, deadline });
+        expect(() => decodeTradeParam([withInvalidReferral(trade[0]), trade[1]])).toThrow(ParamsEncodeError);
+        expect(() => decodeTradeParam([withInvalidReferral(trade[0]), trade[1]])).toThrow(
+            'referralCode channel must be valid UTF-8'
+        );
+
+        const place = encodePlaceParam({ expiry: PERP_EXPIRY, size: 1n, amount: 1n, tick: 0, deadline });
+        expect(() => decodePlaceParam([withInvalidReferral(place[0]), place[1]])).toThrow(ParamsEncodeError);
+
+        const add = encodeAddParam({
+            expiry: PERP_EXPIRY,
+            tickDeltaLower: 50,
+            tickDeltaUpper: 150,
+            amount: 1000n,
+            limitTicks: 42,
+            deadline,
+        });
+        expect(() => decodeAddParam([withInvalidReferral(add[0]), add[1]])).toThrow(ParamsEncodeError);
+
+        const batch = encodeBatchPlaceParam({
+            expiry: PERP_EXPIRY,
+            size: 100n,
+            leverage: 10n,
+            ticks: [5, 10],
+            ratios: [5000, 5000],
+            deadline,
+        });
+        expect(() => decodeBatchPlaceParam([withInvalidReferral(batch[0]), batch[1], batch[2]])).toThrow(
+            ParamsEncodeError
+        );
     });
 
     it.each(['A', 'ABé123', 'ABé12345', '123456789', '\u0100B123456', '😀123456', 'AB12345€'])(

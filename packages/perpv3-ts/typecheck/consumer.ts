@@ -19,6 +19,7 @@ import {
     ONE_CLICK_ROUTER_EXECUTE_ABI,
     contractCallEncoder,
     type CalldataRoute,
+    type CancelOrderEncodingOptions,
     type GelatoRouterRoute,
     type OneClickRouterRoute,
     type RouterRoute,
@@ -66,6 +67,13 @@ function narrowLegacyTransactionRoute(r: TransactionRoute): Address | null {
     const sub: Address = r.subAccountAddress;
     return sub;
 }
+function narrowLegacyCancelOptions(o: CancelOrderEncodingOptions): Address | null {
+    if (o.route === 'direct' || o.route === 'for') {
+        return null;
+    }
+    const sub: Address = o.subAccountAddress;
+    return sub;
+}
 function narrowCalldataRoute(r: CalldataRoute): Address | undefined {
     if (r.route === 'router') {
         const sub: Address = r.subAccountAddress;
@@ -80,6 +88,8 @@ function narrowCalldataRoute(r: CalldataRoute): Address | undefined {
 if (
     narrowLegacyTransactionRoute(gelatoRoute) !== subAccountAddress ||
     narrowLegacyTransactionRoute({ route: 'direct' }) !== null ||
+    narrowLegacyCancelOptions({ ...gelatoRoute, maxCancelCount: 4 }) !== subAccountAddress ||
+    narrowLegacyCancelOptions({ route: 'direct', maxCancelCount: 4 }) !== null ||
     narrowCalldataRoute(gelatoRoute) !== subAccountAddress ||
     narrowCalldataRoute(oneClickRoute) !== undefined
 ) {
