@@ -700,7 +700,9 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
             6n * WAD,
             { ticks: [reusedTick, -10] },
             BatchOrderSizeDistribution.FLAT
-        ).simulate(nearFullSnapshot, setting, { pearlNonces: { [reusedTick]: 1 } });
+        ).simulate(nearFullSnapshot, setting, {
+            pearlNonces: { blockNumber: nearFullSnapshot.blockInfo.height, byTick: { [reusedTick]: 1 } },
+        });
         expect(sameNonceResult.orders[0]).toBeNull();
         expect(sameNonceResult.orders[1]?.param.tick).toBe(-10);
         expect(sameNonceResult.failures).toEqual([
@@ -718,7 +720,9 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
             6n * WAD,
             { ticks: [reusedTick, -10] },
             BatchOrderSizeDistribution.FLAT
-        ).simulate(nearFullSnapshot, setting, { pearlNonces: new Map([[reusedTick, 2]]) });
+        ).simulate(nearFullSnapshot, setting, {
+            pearlNonces: { blockNumber: nearFullSnapshot.blockInfo.height, byTick: new Map([[reusedTick, 2]]) },
+        });
 
         expect(advancedNonceResult.orders[0]?.param.tick).toBe(reusedTick);
         expect(advancedNonceResult.orders[0]?.simulation.order.nonce).toBe(2);
@@ -730,6 +734,42 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
                 reason: expect.stringContaining('OrderFull'),
             }),
         ]);
+    });
+
+    it.each([
+        { blockOffset: -1, nonce: 6 },
+        { blockOffset: 1, nonce: 8 },
+        { blockOffset: 0, nonce: -1 },
+        { blockOffset: 0, nonce: 2 ** 24 },
+        { blockOffset: 0, nonce: 0.5 },
+    ])('keeps the slot occupied for a nonce $nonce at block offset $blockOffset', ({ blockOffset, nonce }) => {
+        const tick = -20;
+        const snapshot = buildS4Snapshot({
+            minMarginAmount: 0n,
+            portfolio: {
+                ...PairSnapshot.emptyPortfolio(),
+                oids: [Order.packKey(tick, 7)],
+                orders: [new Order(WAD, 2n * WAD, tick, 7)],
+                ordersTaken: [0n],
+            },
+        });
+        const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 3n * WAD });
+        const input = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            10n * WAD,
+            { ticks: [tick, -10] },
+            BatchOrderSizeDistribution.FLAT
+        );
+        const result = input.simulate(snapshot, setting, {
+            pearlNonces: {
+                blockNumber: snapshot.blockInfo.height + blockOffset,
+                byTick: { [tick]: nonce, [-10]: nonce },
+            },
+        });
+        expect(result.failures).toEqual([{ index: 0, tick, reason: expect.stringContaining('OrderOccupied') }]);
+        expect(result.orders[1]?.param.tick).toBe(-10);
+        expect(result.orders[1]?.simulation.order.nonce).toBeUndefined();
     });
 
     it.each([0n, -WAD])('rejects an occupied current nonce with taken size %s', (taken) => {
@@ -1023,7 +1063,7 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         } as unknown as ReadonlyMap<number, number>;
         const liqResult = pausedBatch.simulate(pausedSnap, liquidatorSetting, {
             isAuthorizedLiquidator: true,
-            pearlNonces: mapLike,
+            pearlNonces: { blockNumber: pausedSnap.blockInfo.height, byTick: mapLike },
         });
         expect(liqResult.failures).toEqual([]);
         expect(liqResult.orders[0]?.simulation.order.nonce).toBe(3);

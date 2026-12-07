@@ -1,6 +1,14 @@
 import type { Address } from 'viem';
 import { abs, max, ratioToWad, sqrtX96ToWad, tickToWad, wadToTick, wdiv, wdivUp, wmul, wmulInt, wmulUp } from '../math';
-import { MAX_BATCH_ORDER_COUNT, MAX_UINT_128, MIN_BATCH_ORDER_COUNT, RATIO_BASE, WAD, ZERO } from '../constants';
+import {
+    MAX_BATCH_ORDER_COUNT,
+    MAX_UINT_24,
+    MAX_UINT_128,
+    MIN_BATCH_ORDER_COUNT,
+    RATIO_BASE,
+    WAD,
+    ZERO,
+} from '../constants';
 import {
     Errors,
     ErrorCode,
@@ -20,15 +28,15 @@ const MAX_INT_128 = (1n << 127n) - 1n;
 const MIN_INT_96 = -(1n << 95n);
 const MAX_INT_96 = (1n << 95n) - 1n;
 
+type NoncesByTick = ReadonlyMap<number, number> | Readonly<Record<number, number>>;
+
 export interface ScaledLimitOrderSimulateOptions {
     /**
-     * Optional current pearl nonces keyed by tick (from `Observer.getPearls(instrument, expiry, [tick])`).
-     * When provided for a tick, an unclaimed `oid` at that tick only occupies the current order slot
-     * if `Order.unpackKey(oid).nonce === currentNonce`. When omitted for a tick, any unclaimed `oid`
-     * at that tick is conservatively treated as occupying the slot (matching `LibAccount.addOrder`)
-     * and propagates an uncertain slot against `MAX_ORDER_OR_RANGE` for subsequent batch levels.
+     * Nonces from `Observer.getPearls` for this instrument and expiry, keyed by tick.
+     * Supply the block number used for the read. A missing nonce or a read from a different
+     * block leaves an unclaimed order's slot occupied in the preview.
      */
-    pearlNonces?: ReadonlyMap<number, number> | Readonly<Record<number, number>>;
+    pearlNonces?: { blockNumber: number; byTick: NoncesByTick };
     /**
      * When true, mirrors `Instrument._onlyPlaceNotPaused` allowing authorized liquidators
      * to place batch orders while `placePaused` is enabled (still enforcing `isTradable()`).
@@ -36,16 +44,18 @@ export interface ScaledLimitOrderSimulateOptions {
     isAuthorizedLiquidator?: boolean;
 }
 
-function getKnownPearlNonce(
-    pearlNonces: ScaledLimitOrderSimulateOptions['pearlNonces'],
-    tick: number
-): number | undefined {
+function getKnownPearlNonce(pearlNonces: NoncesByTick | undefined, tick: number): number | undefined {
     if (!pearlNonces) return undefined;
-    if (typeof (pearlNonces as ReadonlyMap<number, number>).get === 'function') {
-        return (pearlNonces as ReadonlyMap<number, number>).get(tick);
+    const map = pearlNonces as ReadonlyMap<number, number>;
+    let nonce: number | undefined;
+    if (typeof map.get === 'function') {
+        nonce = map.get(tick);
+    } else if (Object.prototype.hasOwnProperty.call(pearlNonces, tick)) {
+        nonce = (pearlNonces as Readonly<Record<number, number>>)[tick];
     }
-    const record = pearlNonces as Readonly<Record<number, number>>;
-    return Object.prototype.hasOwnProperty.call(record, tick) ? record[tick] : undefined;
+    return nonce !== undefined && Number.isInteger(nonce) && nonce >= 0 && nonce <= Number(MAX_UINT_24)
+        ? nonce
+        : undefined;
 }
 
 function roundUpMarginPull(amountWad: bigint, quoteDecimals: number): bigint {
@@ -183,13 +193,16 @@ export class ScaledLimitOrderInput {
         const imrWad = ratioToWad(instrumentSetting.imr);
         const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
 
+        const pearlNonces = options?.pearlNonces;
+        const snapshotNonces = pearlNonces?.blockNumber === snapshot.blockInfo.height ? pearlNonces.byTick : undefined;
+
         // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
         // so only release a tick when the current pearl nonce is known to have advanced past `oid.nonce`.
         const occupiedTicks = new Set<number>();
         const unknownNonceTicks = new Set<number>();
         for (const oid of snapshot.portfolio.oids) {
             const { tick, nonce } = Order.unpackKey(oid);
-            const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
+            const currentNonce = getKnownPearlNonce(snapshotNonces, tick);
             if (currentNonce === undefined) {
                 occupiedTicks.add(tick);
                 unknownNonceTicks.add(tick);
@@ -252,7 +265,7 @@ export class ScaledLimitOrderInput {
                 }
 
                 // 5. Minimum order value check (Broker.sol:63-65)
-                const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
+                const currentNonce = getKnownPearlNonce(snapshotNonces, tick);
                 const order = new Order(pulledAmount, signedPortionSize, tick, currentNonce);
                 if (order.value < instrumentSetting.minOrderValue) {
                     throw Errors.validation(
