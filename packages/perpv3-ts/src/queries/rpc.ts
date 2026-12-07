@@ -22,6 +22,7 @@ import {
 import type { ReadOptions, RpcConfig } from './config';
 
 const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
+const MULTICALL3_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11' as const;
 const QUERY_SETTING_ABI = parseAbi(['function querySetting(uint256[]) view returns (uint256[])']);
 
 function rpcClient({ publicClient, chainId }: RpcConfig) {
@@ -52,33 +53,83 @@ export async function fetchOnchainContext(
 ): Promise<PairSnapshot> {
     const { blockNumber, blockTag } = options ?? {};
     const client = rpcClient(config);
+    const observerAbi = currentObserverAbi(config);
 
-    const rawContext = await client.readContract({
-        address: config.observer.address,
-        abi: currentObserverAbi(config),
-        functionName: 'fetchOnChainContext',
-        args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
-        blockNumber,
-        blockTag,
-    });
-
-    const ctx = rawContext as OnchainContext;
-    let setting: SettingWithStability = ctx.setting;
-    if (
-        setting.param.stabilityFeeRatioParam === undefined &&
-        (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
-    ) {
-        // Base packs the uint64 rate parameters into bits 160..223 of QuoteParam at offset 5.
-        const snapshotBlock = blockNumber ?? (ctx.blockInfo.height > 0 ? BigInt(ctx.blockInfo.height) : undefined);
-        const [slot5] = await client.readContract({
-            address: instrumentAddress,
-            abi: QUERY_SETTING_ABI,
-            functionName: 'querySetting',
-            args: [[5n]],
-            ...(snapshotBlock !== undefined ? { blockNumber: snapshotBlock } : { blockTag }),
+    let ctx: OnchainContext;
+    let setting: SettingWithStability;
+    if (blockTag === 'pending' && typeof client.multicall === 'function') {
+        const [contextResult, settingResult] = await client.multicall({
+            multicallAddress: client.chain?.contracts?.multicall3?.address ?? MULTICALL3_ADDRESS,
+            allowFailure: true,
+            blockTag: 'pending',
+            contracts: [
+                {
+                    address: config.observer.address,
+                    abi: observerAbi,
+                    functionName: 'fetchOnChainContext',
+                    args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
+                },
+                {
+                    address: instrumentAddress,
+                    abi: QUERY_SETTING_ABI,
+                    functionName: 'querySetting',
+                    args: [[5n]],
+                },
+            ],
         });
-        if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
-        setting = { ...setting, param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 } };
+        if (contextResult.status === 'failure') {
+            throw contextResult.error;
+        }
+        ctx = contextResult.result as OnchainContext;
+        setting = ctx.setting;
+        if (
+            setting.param.stabilityFeeRatioParam === undefined &&
+            (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
+        ) {
+            if (settingResult.status === 'failure') {
+                throw settingResult.error;
+            }
+            const [slot5] = settingResult.result;
+            if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+            setting = {
+                ...setting,
+                param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 },
+            };
+        }
+    } else {
+        const rawContext = await client.readContract({
+            address: config.observer.address,
+            abi: observerAbi,
+            functionName: 'fetchOnChainContext',
+            args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
+            blockNumber,
+            blockTag,
+        });
+
+        ctx = rawContext as OnchainContext;
+        setting = ctx.setting;
+        if (
+            setting.param.stabilityFeeRatioParam === undefined &&
+            (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
+        ) {
+            // Base packs the uint64 rate parameters into bits 160..223 of QuoteParam at offset 5.
+            const snapshotBlock =
+                blockTag === 'pending'
+                    ? undefined
+                    : (blockNumber ?? (ctx.blockInfo.height > 0 ? BigInt(ctx.blockInfo.height) : undefined));
+            const [slot5] = await client.readContract({
+                address: instrumentAddress,
+                abi: QUERY_SETTING_ABI,
+                functionName: 'querySetting',
+                args: [[5n]],
+                ...(snapshotBlock !== undefined ? { blockNumber: snapshotBlock } : { blockTag }),
+            });
+            if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+            setting = {
+                ...setting,
+                param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 },
+            };
+        }
     }
 
     // Normalize portfolio arrays

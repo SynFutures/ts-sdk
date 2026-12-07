@@ -2,6 +2,9 @@ import { zeroAddress, type Address, type PublicClient } from 'viem';
 import { AdjustInput } from '../../actions/adjust';
 import { CrossLimitOrderInput } from '../../actions/crossLimitOrder';
 import { TradeInput } from '../../actions/trade';
+import { contractCallEncoder } from '../../frontend/calldata';
+import { CURRENT_INSTRUMENT_ABI } from '../../abis';
+import { decodeFunctionData, type Hex } from 'viem';
 import { MAX_INT_24, MAX_TICK, MIN_INT_24, MIN_TICK, Q96, WAD, ZERO } from '../../constants';
 import { abs, mulDiv, ratioToWad, tickToSqrtX96, wadToSqrtX96, wmul, wmulInt, wmulUp } from '../../math';
 import type { RpcConfig } from '../../queries/config';
@@ -714,11 +717,18 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
             entryNotional: 103n * WAD,
             postTick: 583,
         });
-        expect(zeroParamSnapshot.validateTradeContext(deviatedQuote)).toEqual({
+        expect(zeroParamSnapshot.validateTradeContext(deviatedQuote)).toBeUndefined();
+        expect(zeroParamSnapshot.evaluateTradeStabilityFee(deviatedQuote)).toEqual({
             stabilityFee: 0n,
             stabilityFeeRatio: 0,
             totalFee: deviatedQuote.quotation.fee,
         });
+
+        // Explicit hasStabilityFee: false opt-out enforces hard checkDeviation even when stabilityFeeRatioParam: 0n is present
+        const optedOutSnapshot = zeroParamSnapshot.with({ hasStabilityFee: false });
+        expect(() => optedOutSnapshot.validateTradeContext(deviatedQuote)).toThrow(
+            'Trade would increase price deviation beyond limit'
+        );
 
         // 2. Non-zero `stabilityFeeRatioParam` blocks by default (`limitStabilityFeeRatio = 0`) and succeeds when opted in
         const activeBaseSnapshot = buildSnapshot({
@@ -731,7 +741,12 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         });
         expect(() => activeBaseSnapshot.validateTradeContext(deviatedQuote)).toThrow('TradeStabilityFeeLimit');
 
-        const evalOptIn = activeBaseSnapshot.validateTradeContext(deviatedQuote, undefined, {
+        expect(
+            activeBaseSnapshot.validateTradeContext(deviatedQuote, undefined, {
+                limitStabilityFeeRatio: 30,
+            })
+        ).toBeUndefined();
+        const evalOptIn = activeBaseSnapshot.evaluateTradeStabilityFee(deviatedQuote, {
             limitStabilityFeeRatio: 30,
         });
         expect(evalOptIn.stabilityFeeRatio).toBe(24);
@@ -743,7 +758,7 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
             ...deviatedQuote.quotation,
             fee: evalOptIn.totalFee,
         });
-        const evalLiveRpc = activeBaseSnapshot.validateTradeContext(alreadyIncludedQuote, undefined, {
+        const evalLiveRpc = activeBaseSnapshot.evaluateTradeStabilityFee(alreadyIncludedQuote, {
             limitStabilityFeeRatio: 30,
         });
         expect(evalLiveRpc.stabilityFee).toBe(evalOptIn.stabilityFee);
@@ -766,6 +781,43 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
         expect(Number((BigInt(page0) >> 88n) & 0xffffn)).toBe(120);
         expect(decodeTradeParam([page0, page1])).toEqual(paramSynthetic);
 
+        // Verify ContractCallEncoder forwards limitStabilityFeeRatio for both market and cross-limit orders
+        const instrumentDeployment = { address: INSTRUMENT, version: 'current' } as const;
+        const marketCalldata = contractCallEncoder.encodeMarketOrder({
+            instrument: instrumentDeployment,
+            expiry: PERP_EXPIRY,
+            side: Side.LONG,
+            baseQuantity: 1n * WAD,
+            margin: paramSynthetic.amount,
+            limitTick: paramSynthetic.limitTick,
+            userSetting,
+            limitStabilityFeeRatio: 120,
+        });
+        const decodedMarket = decodeFunctionData({ abi: CURRENT_INSTRUMENT_ABI, data: marketCalldata.data });
+        expect(decodedMarket.functionName).toBe('trade');
+        const [encodedMarketArgs] = decodedMarket.args as readonly [readonly [Hex, Hex]];
+        expect(decodeTradeParam(encodedMarketArgs).limitStabilityFeeRatio).toBe(120);
+
+        const crossCalldata = contractCallEncoder.encodeCrossLimitOrder({
+            instrument: instrumentDeployment,
+            expiry: PERP_EXPIRY,
+            side: Side.LONG,
+            tradeSize: 1n * WAD,
+            tradeMargin: paramSynthetic.amount,
+            tradeLimitTick: paramSynthetic.limitTick,
+            orderSize: 2n * WAD,
+            orderMargin: 1n * WAD,
+            orderTick: -50,
+            userSetting,
+            limitStabilityFeeRatio: 120,
+        });
+        const decodedCross = decodeFunctionData({ abi: CURRENT_INSTRUMENT_ABI, data: crossCalldata.data });
+        expect(decodedCross.functionName).toBe('multicall');
+        const [innerCalls] = decodedCross.args as readonly [readonly Hex[]];
+        const decodedTradeLeg = decodeFunctionData({ abi: CURRENT_INSTRUMENT_ABI, data: innerCalls[0] });
+        const [encodedCrossTradeArgs] = decodedTradeLeg.args as readonly [readonly [Hex, Hex]];
+        expect(decodeTradeParam(encodedCrossTradeArgs).limitStabilityFeeRatio).toBe(120);
+
         // 3. Legacy Base Gate fallback when 5-field QuoteParam omits stabilityFeeRatioParam but quotation.fee > baseFee
         const legacyGateSnapshot = buildSnapshot({
             decimals: 18,
@@ -774,11 +826,137 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
             benchmarkPrice: benchmark,
         });
         expect(() => legacyGateSnapshot.validateTradeContext(alreadyIncludedQuote)).toThrow('TradeStabilityFeeLimit');
-        const legacyOptIn = legacyGateSnapshot.validateTradeContext(alreadyIncludedQuote, undefined, {
+        const legacyOptIn = legacyGateSnapshot.evaluateTradeStabilityFee(alreadyIncludedQuote, {
             limitStabilityFeeRatio: 30,
         });
         expect(legacyOptIn.stabilityFee).toBe(evalOptIn.stabilityFee);
+
+        // Ambiguous rounded fee without stabilityFeeRatioParam: entryNotional = 1000n, baseFeeRatio = 7 -> baseFee = 1n,
+        // fee = 4n corresponds to totalRatio in [31, 40], i.e. stabilityFeeRatio in [24, 33].
+        const tinyAmbiguousQuote = buildQuotation(legacyGateSnapshot, 1000n, {
+            benchmark,
+            sqrtFairPX96: wadToSqrtX96(benchmark),
+            sqrtPostFairPX96: postSqrt,
+            entryNotional: 1000n,
+            fee: 4n,
+            postTick: 583,
+        });
+        expect(() =>
+            legacyGateSnapshot.evaluateTradeStabilityFee(tinyAmbiguousQuote, { limitStabilityFeeRatio: 30 })
+        ).toThrow('ambiguous rounded stability fee ratio [24, 33] may exceed limit 30');
+        expect(
+            legacyGateSnapshot.evaluateTradeStabilityFee(tinyAmbiguousQuote, { limitStabilityFeeRatio: 33 })
+                .stabilityFeeRatio
+        ).toBe(24);
+
+        // Subclass overriding `validateTradeContext(): void` remains type-compatible
+        class CustomPairSnapshot extends PairSnapshot {
+            public checked = false;
+            override validateTradeContext(
+                q: QuotationWithSize,
+                prePosition?: Position,
+                options?: { limitStabilityFeeRatio?: number }
+            ): void {
+                this.checked = true;
+                super.validateTradeContext(q, prePosition, options);
+            }
+        }
+        const subSnap = new CustomPairSnapshot({
+            setting: {
+                symbol: 'ETH-USDC',
+                config: zeroAddress,
+                gate: zeroAddress,
+                market: zeroAddress,
+                quote: zeroAddress,
+                decimals: 18,
+                param: zeroParamSnapshot.instrumentSetting.quoteParam,
+                initialMarginRatio: 1000,
+                maintenanceMarginRatio: 500,
+                placePaused: false,
+                fundingHour: 8,
+                disableOrderRebate: false,
+            },
+            condition: Condition.NORMAL,
+            spacing: { pearl: 5, order: 5, range: 50 },
+            amm: zeroParamSnapshot.amm,
+            priceData: zeroParamSnapshot.priceData,
+            portfolio: zeroParamSnapshot.portfolio,
+            quoteState: zeroParamSnapshot.quoteState,
+            blockInfo: zeroParamSnapshot.blockInfo,
+        });
+        subSnap.validateTradeContext(deviatedQuote);
+        expect(subSnap.checked).toBe(true);
     });
+
+    it.each([Side.LONG, Side.SHORT] as const)(
+        'budgets marginForClose for higher stability fee permitted by limitTick and limitStabilityFeeRatio (%s)',
+        (closeSide) => {
+            const benchmark = 100n * WAD;
+            const realisticPacked = packStabilityFeeParam(0, 0, 4, 0); // c = 0.04 WAD, d = 0
+            const isBuyClose = closeSide === Side.LONG;
+            const positionSize = isBuyClose ? -4n * WAD : 4n * WAD;
+            const tradeSize = -positionSize;
+            const position = new Position(10n * WAD, positionSize, 400n * WAD, 0n, 0n);
+            const snapshot = buildSnapshot({
+                decimals: 18,
+                imr: 1000,
+                mmr: 500, // 5% MMR
+                ammSqrtPX96: wadToSqrtX96(benchmark),
+                markPrice: benchmark,
+                benchmarkPrice: benchmark,
+                position,
+                stabilityFeeRatioParam: realisticPacked,
+            });
+            // Initial quote has 0% deviation -> stabilityFeeRatio = 0!
+            const initialQuote = buildQuotation(snapshot, tradeSize, {
+                benchmark,
+                sqrtFairPX96: wadToSqrtX96(benchmark),
+                sqrtPostFairPX96: wadToSqrtX96(benchmark),
+                entryNotional: 400n * WAD,
+            });
+            expect(
+                snapshot.evaluateTradeStabilityFee(initialQuote, { limitStabilityFeeRatio: 50 }).stabilityFeeRatio
+            ).toBe(0);
+
+            // 6% slippage allows limitTick past 5% MMR, incurring stabilityRatio = 24 bps (buy) or 26 bps (sell), < cap 50
+            const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 600, leverageWad: 3n * WAD });
+            const [closeParam] = TradeInput.forClose(TRADER, 4n * WAD, closeSide, undefined, {
+                limitStabilityFeeRatio: 50,
+            }).simulate(snapshot, initialQuote, setting);
+
+            const limitFair = contractTickToWad(closeParam.limitTick);
+            const boundaryNotional = isBuyClose
+                ? (limitFair * (4n * WAD) + (4n * WAD - 1n) / 2n) / WAD
+                : (limitFair * (4n * WAD) - (4n * WAD) / 2n + WAD - 1n) / WAD;
+            const boundaryQuote = buildQuotation(snapshot, tradeSize, {
+                benchmark,
+                sqrtFairPX96: wadToSqrtX96(benchmark),
+                sqrtPostFairPX96: tickToSqrtX96(closeParam.limitTick),
+                postTick: closeParam.limitTick,
+                entryNotional: boundaryNotional,
+            });
+            const boundaryEval = snapshot.evaluateTradeStabilityFee(boundaryQuote, { limitStabilityFeeRatio: 50 });
+            expect(boundaryEval.stabilityFeeRatio).toBe(isBuyClose ? 24 : 26);
+
+            const replayOpts = { limitTick: closeParam.limitTick, limitStabilityFeeRatio: 50 };
+            const [, replaySim] = TradeInput.forClose(
+                TRADER,
+                4n * WAD,
+                closeSide,
+                closeParam.amount,
+                replayOpts
+            ).simulate(snapshot, boundaryQuote, setting);
+            expect(replaySim.postPosition.size).toBe(0n);
+            expect(replaySim.postPosition.balance).toBe(0n);
+            expect(() =>
+                TradeInput.forClose(TRADER, 4n * WAD, closeSide, closeParam.amount - 1n, replayOpts).simulate(
+                    snapshot,
+                    boundaryQuote,
+                    setting
+                )
+            ).toThrow('PositionBankrupt');
+        }
+    );
 
     it.each([false, true])('includes protocol fees in the uint16 cap (legacy quote fallback: %s)', (legacy) => {
         const makeSnapshot = (protocolFeeRatio: number) =>

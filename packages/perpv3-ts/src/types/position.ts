@@ -224,7 +224,8 @@ export class Position {
         quotationWithSize: QuotationWithSize,
         maintenanceMarginRatio: number,
         totalFee: bigint = quotationWithSize.quotation.fee,
-        effectiveFeeRatio?: number
+        effectiveFeeRatio?: number,
+        extraSellStabilityFee: boolean = false
     ): bigint {
         if (this.size === ZERO) {
             throw Errors.simulation('PositionNotExist: no open position to close', ErrorCode.MISSING_POSITION);
@@ -264,12 +265,31 @@ export class Position {
         const remainingValue = wmul(markPrice, abs(postSize));
         const closedValue = wmul(markPrice, abs(this.size)) - remainingValue;
         const tradeLoss = isBuy ? worstNotional - closedValue : closedValue - worstNotional;
-        const worstFee =
-            effectiveFeeRatio !== undefined && worstNotional > entryNotional
-                ? max(totalFee, wmulUp(worstNotional, ratioToWad(effectiveFeeRatio)))
-                : totalFee;
+        let worstCost: bigint;
+        if (effectiveFeeRatio === undefined || hasNoTradeLimit(tradeParam)) {
+            worstCost = tradeLoss + totalFee;
+        } else if (isBuy) {
+            const worstFee =
+                worstNotional > entryNotional
+                    ? max(totalFee, wmulUp(worstNotional, ratioToWad(effectiveFeeRatio)))
+                    : totalFee;
+            worstCost = tradeLoss + worstFee;
+        } else if (extraSellStabilityFee) {
+            const costAtWorst =
+                worstNotional < entryNotional
+                    ? tradeLoss + wmulUp(worstNotional, ratioToWad(effectiveFeeRatio))
+                    : tradeLoss + max(totalFee, wmulUp(worstNotional, ratioToWad(effectiveFeeRatio)));
+            const feeAtEntry =
+                effectiveFeeRatio > ONE_RATIO
+                    ? max(totalFee, wmulUp(entryNotional, ratioToWad(effectiveFeeRatio)))
+                    : totalFee;
+            const costAtEntry = closedValue - entryNotional + feeAtEntry;
+            worstCost = max(costAtWorst, costAtEntry);
+        } else {
+            worstCost = tradeLoss + totalFee;
+        }
         const mmrRequirement = wmulUp(remainingValue, ratioToWad(maintenanceMarginRatio));
-        return max(ZERO, mmrRequirement + tradeLoss + worstFee - preEquity);
+        return max(ZERO, mmrRequirement + worstCost - preEquity);
     }
 
     /**

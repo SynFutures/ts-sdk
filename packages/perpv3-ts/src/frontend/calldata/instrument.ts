@@ -105,6 +105,7 @@ export function encodeMarketOrderTransaction(
         amount: param.margin,
         limitTick: param.limitTick,
         deadline,
+        limitStabilityFeeRatio: param.limitStabilityFeeRatio,
     };
     const txArgs = encodeTradeParam(tradeParam);
 
@@ -324,6 +325,7 @@ export function encodeCrossLimitOrderTransaction(
         amount: param.tradeMargin,
         limitTick: param.tradeLimitTick,
         deadline,
+        limitStabilityFeeRatio: param.limitStabilityFeeRatio,
     });
     const placeArgs = encodePlaceParam({
         expiry: param.expiry,

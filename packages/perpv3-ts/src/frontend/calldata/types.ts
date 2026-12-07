@@ -36,6 +36,7 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
     margin: bigint;
     limitTick: number;
     userSetting: UserSetting;
+    limitStabilityFeeRatio?: number;
 }
 
 export interface MarketOrderEncoder {
@@ -118,6 +119,7 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
     tradeMargin: bigint; // Margin for market trade
     orderMargin: bigint; // Margin for limit order
     userSetting: UserSetting;
+    limitStabilityFeeRatio?: number;
 }
 
 export interface CrossLimitOrderEncoder {

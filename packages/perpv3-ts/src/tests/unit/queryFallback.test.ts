@@ -215,7 +215,8 @@ describe('Base RPC context stability fee settings', () => {
         });
         expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(param);
         if (param !== 0n) expect(() => snapshot.validateTradeContext(quotation)).toThrow('TradeStabilityFeeLimit');
-        expect(snapshot.validateTradeContext(quotation, undefined, { limitStabilityFeeRatio: 24 })).toEqual({
+        expect(snapshot.validateTradeContext(quotation, undefined, { limitStabilityFeeRatio: 24 })).toBeUndefined();
+        expect(snapshot.evaluateTradeStabilityFee(quotation, { limitStabilityFeeRatio: 24 })).toEqual({
             stabilityFeeRatio: param === 0n ? 0 : 24,
             stabilityFee: 0n,
             totalFee: 1n,
@@ -224,7 +225,7 @@ describe('Base RPC context stability fee settings', () => {
 
     test.each([
         [{ blockNumber: 0n }, { blockNumber: 0n }, 21],
-        [{ blockTag: 'pending' }, { blockTag: 'pending' }, 0],
+        [{ blockTag: 'pending' }, { blockTag: 'pending' }, 999],
     ] as const)('pins the Base Gate fallback using %p', async (options, expected, height) => {
         const context = buildRawContext(instrument, 1);
         context.setting.gate = gate;
@@ -248,6 +249,80 @@ describe('Base RPC context stability fee settings', () => {
         expect(readContract).toHaveBeenLastCalledWith(
             expect.objectContaining({ functionName: 'querySetting', ...expected })
         );
+        expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(packedParam);
+    });
+
+    test('batches pending Base context and querySetting([5n]) in one atomic pending multicall', async () => {
+        const context = buildRawContext(instrument, 1);
+        context.blockInfo.height = 999; // unmined pending height must NOT be converted into blockNumber
+        const instrumentAbi = getABI('current', 'Instrument');
+        const observerResult = encodeFunctionResult({
+            abi: getABI('current', 'Observer'),
+            functionName: 'fetchOnChainContext',
+            result: context,
+        });
+        const slot5Result = encodeFunctionResult({
+            abi: instrumentAbi,
+            functionName: 'querySetting',
+            result: [packedParam << 160n],
+        });
+        const multicall3Abi = [
+            {
+                type: 'function',
+                name: 'aggregate3',
+                stateMutability: 'payable',
+                inputs: [
+                    {
+                        name: 'calls',
+                        type: 'tuple[]',
+                        components: [
+                            { name: 'target', type: 'address' },
+                            { name: 'allowFailure', type: 'bool' },
+                            { name: 'callData', type: 'bytes' },
+                        ],
+                    },
+                ],
+                outputs: [
+                    {
+                        name: 'returnData',
+                        type: 'tuple[]',
+                        components: [
+                            { name: 'success', type: 'bool' },
+                            { name: 'returnData', type: 'bytes' },
+                        ],
+                    },
+                ],
+            },
+        ] as const;
+        const request = jest.fn<(_rpc: { method: string; params?: unknown }) => Promise<`0x${string}`>>(async () =>
+            encodeFunctionResult({
+                abi: multicall3Abi,
+                functionName: 'aggregate3',
+                result: [
+                    { success: true, returnData: observerResult },
+                    { success: true, returnData: slot5Result },
+                ],
+            })
+        );
+        const publicClient = createPublicClient({ transport: custom({ request }, { retryCount: 0 }) });
+        const snapshot = await fetchOnchainContext(
+            instrument,
+            1,
+            {
+                chainId: CHAIN_ID,
+                publicClient,
+                observer: { address: OBSERVER_ADDRESS, version: 'current' },
+            },
+            undefined,
+            undefined,
+            { blockTag: 'pending' }
+        );
+
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0][0]).toMatchObject({
+            method: 'eth_call',
+            params: [expect.objectContaining({ to: '0xcA11bde05977b3631167028862bE2a173976CA11' }), 'pending'],
+        });
         expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(packedParam);
     });
 });

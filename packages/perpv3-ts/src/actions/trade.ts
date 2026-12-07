@@ -165,9 +165,9 @@ export class TradeInput {
         }
 
         // Validate trade context (condition, status, price deviation / Base stability fee, min trade value)
-        const { stabilityFee, stabilityFeeRatio, totalFee } = snapshot.validateTradeContext(
+        snapshot.validateTradeContext(quotationWithSize, currentPosition, effectiveOptions);
+        const { stabilityFee, stabilityFeeRatio, totalFee } = snapshot.evaluateTradeStabilityFee(
             quotationWithSize,
-            currentPosition,
             effectiveOptions
         );
 
@@ -202,13 +202,20 @@ export class TradeInput {
             (effectiveOptions.reduceOnly && !effectiveOptions.reTargetLeverage)
         ) {
             const { tradingFeeRatio, protocolFeeRatio } = instrumentSetting.quoteParam;
+            const worstStabilityFeeRatio = snapshot.maxPermittedStabilityFeeRatio(
+                quotationWithSize,
+                tradeParam,
+                stabilityFeeRatio,
+                effectiveOptions
+            );
             const closeShortfall = currentPosition.marginForClose(
                 updatedAmm,
                 tradeParam,
                 quotationWithSize,
                 instrumentSetting.mmr,
                 totalFee,
-                tradingFeeRatio + protocolFeeRatio + stabilityFeeRatio
+                tradingFeeRatio + protocolFeeRatio + worstStabilityFeeRatio,
+                worstStabilityFeeRatio > stabilityFeeRatio
             );
             marginDelta = instrumentSetting.roundUpMarginPull(closeShortfall);
         } else {

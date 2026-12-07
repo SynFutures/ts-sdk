@@ -35,6 +35,13 @@ This single-concern PR (`S3`) fixes contract-parity simulation defects across ta
 - A smaller market-only cross-limit order requires a positive RPC snapshot height for automatic re-quoting. A caller can supply an explicit same-block quotation. The SDK checks AMM tick and square-root price as well as mark and benchmark. At equality it reuses the original quote.
 - Funding uses the contract’s unbiased fair price. Fee overflow checks account for trading, protocol, and stability ratios together.
 
+## Tier 1 Round 2
+
+- **Worst-case close stability fee (`packages/perpv3-ts/src/types/snapshot.ts`, `packages/perpv3-ts/src/types/position.ts`, `packages/perpv3-ts/src/actions/trade.ts`)**: `PairSnapshot.maxPermittedStabilityFeeRatio` bounds `marginForClose` by the highest stability fee ratio permitted by both `tradeParam.limitTick` (evaluating `calcStabilityFeeRatio` at `limitTick`'s fair price when `stabilityFeeRatioParam` is known) and `limitStabilityFeeRatio`, and `Position.marginForClose` prices worst-case fees on both buy-to-close and sell-to-close fills.
+- **Calldata forwarding (`packages/perpv3-ts/src/frontend/calldata/types.ts`, `packages/perpv3-ts/src/frontend/calldata/instrument.ts`)**: Added optional `limitStabilityFeeRatio?: number` right after `userSetting: UserSetting` on `MarketOrderEncodingParam` and `CrossLimitOrderEncodingParam` and forwarded it into `encodeTradeParam` in `encodeMarketOrderTransaction` and `encodeCrossLimitOrderTransaction` (aligned on the exact same shared lines with sibling [PR #68](https://github.com/SynFutures/ts-sdk/pull/68)).
+- **Pending Base RPC consistency (`packages/perpv3-ts/src/queries/rpc.ts`)**: When `blockTag === 'pending'`, `fetchOnchainContext` reads `fetchOnChainContext` and `querySetting([5n])` in one atomic `multicall` at `{ blockTag: 'pending' }` (and preserves `{ blockTag: 'pending' }` without converting unmined `ctx.blockInfo.height` into `blockNumber` on mock clients without `multicall`).
+- **Capability opt-out & legacy fee ambiguity (`packages/perpv3-ts/src/types/snapshot.ts`)**: Gated `stabilityParam !== undefined` on `this.hasStabilityFee !== false` so explicit `hasStabilityFee: false` always enforces hard `Oyster.checkDeviation` above MMR even when `stabilityFeeRatioParam: 0n` is present; restored `PairSnapshot.validateTradeContext(): void` for subclass compatibility while keeping `evaluateTradeStabilityFee(...)` public; and rejected ambiguous rounded-fee nonzero `limitStabilityFeeRatio` caps when `stabilityFeeRatioParam` is absent.
+
 ## Trade simulation flow
 
 ```mermaid
@@ -55,6 +62,30 @@ flowchart LR
 `TradeParam` and its encoder carry the Base stability fee cap into the packed calldata.
 
 ```diff
+diff --git a/packages/perpv3-ts/src/frontend/calldata/instrument.ts b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
+index 671aa82..acc552b 100644
+--- a/packages/perpv3-ts/src/frontend/calldata/instrument.ts
++++ b/packages/perpv3-ts/src/frontend/calldata/instrument.ts
+@@ -107,2 +107,3 @@ export function encodeMarketOrderTransaction(
+         deadline,
++        limitStabilityFeeRatio: param.limitStabilityFeeRatio,
+     };
+@@ -326,2 +327,3 @@ export function encodeCrossLimitOrderTransaction(
+         deadline,
++        limitStabilityFeeRatio: param.limitStabilityFeeRatio,
+     });
+diff --git a/packages/perpv3-ts/src/frontend/calldata/types.ts b/packages/perpv3-ts/src/frontend/calldata/types.ts
+index 07adc60..8168bb8 100644
+--- a/packages/perpv3-ts/src/frontend/calldata/types.ts
++++ b/packages/perpv3-ts/src/frontend/calldata/types.ts
+@@ -38,2 +38,3 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
+     userSetting: UserSetting;
++    limitStabilityFeeRatio?: number;
+ }
+@@ -120,2 +121,3 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
+     userSetting: UserSetting;
++    limitStabilityFeeRatio?: number;
+ }
 diff --git a/packages/perpv3-ts/src/types/contract.ts b/packages/perpv3-ts/src/types/contract.ts
 index adb1b43..fde3d29 100644
 --- a/packages/perpv3-ts/src/types/contract.ts
@@ -81,10 +112,10 @@ index f02f7f2..6ec20ea 100644
 
 ```diff
 diff --git a/packages/perpv3-ts/src/types/snapshot.ts b/packages/perpv3-ts/src/types/snapshot.ts
-index 1a03cb9..fc7ba79 100644
+index 1a03cb9..8377ef9 100644
 --- a/packages/perpv3-ts/src/types/snapshot.ts
 +++ b/packages/perpv3-ts/src/types/snapshot.ts
-@@ -425,5 +619,5 @@ export class PairSnapshot {
+@@ -425,5 +708,5 @@ export class PairSnapshot {
 
          const markPrice = this.priceData.markPrice;
 -        const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
@@ -117,3 +148,4 @@ index 1a03cb9..fc7ba79 100644
 
 - `2026-12-06 19:58` — **User / Coordinator requirement**: Scoped `S3` to `fix/taker-close-and-stability-sim` in `SynFutures/ts-sdk` covering exact `1.0` (`tick = 0`) zero-slippage `SHORT` limit tick, `LibAccount.pullMargin` quote-atom rounding, explicit `reduceOnly` partial-close margin, `ForbidNegativeAdjust` & `PositionBankrupt`, `equity(..., true)` vs `maxWithdrawable`, `AdjustInput` funding/socialLoss realization + `PositionNotExist`, `CrossLimitOrderInput` tighter `limitTick` + opt-in `allowMarketOnly`, and `wdivUp` deviation + Base `stabilityFee` with default `limitStabilityFeeRatio = 0`.
 - `2026-12-06 20:32–21:09` — **Verified implementation & Draft PR**: Implemented all 5 `S3` items in `/Users/long/Git/synfutures/.worktrees/perp-s3-taker-close-sim`. Verified during unit testing that `LEGACY_OBSERVER_ABI` on Base (`8453`) omits `Observer.inquireByBase`, so `CrossLimitOrderInput.simulateWithInquire` routes legacy `Observer` deployments to `Instrument.inquire(expiry, signedTotalBase)` pinned to `snapshot.blockInfo.height`. Committed `e38dd9e9af5d253382f5f3900a039829eec241ca` and opened Draft [PR #67](https://github.com/SynFutures/ts-sdk/pull/67).
+- `2026-12-06 23:12–2026-12-07 08:55` — **Tier 1 Round 2 fixes**: Addressed all 4 `[P2]` findings + 2 `[P3]` items from review `#6211357683` (`maxPermittedStabilityFeeRatio` + buy/sell `marginForClose` worst-case stability fee, `ContractCallEncoder` `limitStabilityFeeRatio` forwarding aligned with `#68`, atomic pending `multicall` in `fetchOnchainContext`, `hasStabilityFee: false` precedence, `validateTradeContext(): void` compatibility, and ambiguous rounded-fee rejection).
