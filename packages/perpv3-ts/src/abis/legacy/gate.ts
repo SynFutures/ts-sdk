@@ -1,5 +1,4 @@
-// Auto-generated from Gate.json.
-// Do not edit manually. Regenerate via scripts when source ABI changes.
+// SDK 1.0.1 entries followed by Base entries with distinct ABI item names.
 
 export const LEGACY_GATE_ABI = [
     {

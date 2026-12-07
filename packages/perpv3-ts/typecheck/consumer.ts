@@ -1,7 +1,9 @@
-import { encodeFunctionData, zeroAddress } from 'viem';
+import { encodeEventTopics, encodeFunctionData, toEventSelector, zeroAddress } from 'viem';
+import type { Address } from 'viem';
 import type { TypedWriteRequest } from '@synfutures/viem-kit';
 import { encodeDepositParam } from '@synfutures/perpv3-ts/utils';
-import { PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
+import { getPerpInfo, PairSnapshot, PerpClient, UserSetting, ValidationError } from '@synfutures/perpv3-ts';
+import type { PerpInfo, ResolvedPerpInfo } from '@synfutures/perpv3-ts';
 import {
     PairSnapshot as TypesPairSnapshot,
     UserSetting as TypesUserSetting,
@@ -12,12 +14,72 @@ import {
     LoggerFactory as UtilsLoggerFactory,
     TransactionRevertedError as UtilsTransactionRevertedError,
 } from '@synfutures/viem-kit/utils';
-import { CURRENT_GATE_ABI, getABI } from '@synfutures/perpv3-ts/abis';
+import {
+    BASE_CONFIG_ABI,
+    BASE_INSTRUMENT_ABI,
+    BASE_INSTRUMENT_EVENTS_ABI,
+    CURRENT_GATE_ABI,
+    CURRENT_INSTRUMENT_EVENTS_ABI,
+    getABI,
+    INSTRUMENT_EVENTS_ABI,
+    LEGACY_CONFIG_ABI,
+    LEGACY_INSTRUMENT_ABI,
+    LEGACY_INSTRUMENT_EVENTS_ABI,
+} from '@synfutures/perpv3-ts/abis';
 import { createGateParser } from '@synfutures/perpv3-ts/parsers';
 import { contractCallEncoder } from '@synfutures/perpv3-ts/frontend';
 
+const deployedBaseInstrument: typeof BASE_INSTRUMENT_ABI = getABI(8453, 'Instrument');
+encodeFunctionData({ abi: deployedBaseInstrument, functionName: 'setLeverage', args: [500, 250] });
 const selectedGate: typeof CURRENT_GATE_ABI = getABI('current', 'Gate');
 if (!selectedGate.length) throw new Error('Missing current Gate ABI');
+const gateNames: string[] = CURRENT_GATE_ABI.map((entry) => entry.name.toLowerCase());
+if (!gateNames.includes('istrustedforwarder')) throw new Error('Missing isTrustedForwarder in current Gate ABI');
+
+export const oldPerpInfo = {
+    pearlSpacing: 1,
+    orderSpacing: 5,
+    rangeSpacing: 50,
+    config: zeroAddress,
+    observer: { address: zeroAddress, version: 'current' },
+    gate: { address: zeroAddress, version: 'legacy' },
+} satisfies PerpInfo;
+const resolved: ResolvedPerpInfo = getPerpInfo(8453);
+const weth: Address = resolved.wethAddress;
+export const perpInfo: PerpInfo = resolved;
+if (weth !== '0x4200000000000000000000000000000000000006') throw new Error('Unexpected resolved WETH');
+
+encodeFunctionData({ abi: LEGACY_INSTRUMENT_ABI, functionName: 'setLeverage', args: [3] });
+encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'isAuthorizedLp', args: [zeroAddress] });
+encodeFunctionData({ abi: LEGACY_CONFIG_ABI, functionName: 'setLpWhiteList', args: [[zeroAddress], [true]] });
+encodeFunctionData({ abi: BASE_INSTRUMENT_ABI, functionName: 'setLeverage', args: [500, 250] });
+encodeFunctionData({ abi: BASE_CONFIG_ABI, functionName: 'isAuthorizedLp', args: [zeroAddress, zeroAddress] });
+encodeFunctionData({
+    abi: BASE_CONFIG_ABI,
+    functionName: 'setLpWhiteList',
+    args: [[zeroAddress], [zeroAddress], [true]],
+});
+
+const topics = [
+    encodeEventTopics({ abi: CURRENT_INSTRUMENT_EVENTS_ABI, eventName: 'PlacePaused' }),
+    encodeEventTopics({ abi: LEGACY_INSTRUMENT_EVENTS_ABI, eventName: 'PlacePaused' }),
+    encodeEventTopics({ abi: BASE_INSTRUMENT_EVENTS_ABI, eventName: 'PlacePaused' }),
+];
+if (
+    INSTRUMENT_EVENTS_ABI !== CURRENT_INSTRUMENT_EVENTS_ABI ||
+    topics.some(([topic]) => topic !== toEventSelector('PlacePaused(bool)'))
+) {
+    throw new Error('Instrument event fragments must encode the PlacePaused event topic');
+}
+
+export function rejectedEventNames() {
+    // @ts-expect-error Unknown event names must be rejected on the current fragment.
+    encodeEventTopics({ abi: CURRENT_INSTRUMENT_EVENTS_ABI, eventName: 'UnknownEvent' });
+    // @ts-expect-error Unknown event names must be rejected on the legacy fragment.
+    encodeEventTopics({ abi: LEGACY_INSTRUMENT_EVENTS_ABI, eventName: 'UnknownEvent' });
+    // @ts-expect-error Unknown event names must be rejected on the Base fragment.
+    encodeEventTopics({ abi: BASE_INSTRUMENT_EVENTS_ABI, eventName: 'UnknownEvent' });
+}
 
 const payload = encodeDepositParam(zeroAddress, 1n);
 const request = {

@@ -205,7 +205,7 @@ export async function fetchLiquidityDetails(
 
     const [rawAmm, rawTids, rawPearls, rawBlockInfo] = (await rpcClient(config).readContract({
         address: config.observer.address,
-        abi: getABI(config.observer.version, 'Observer'),
+        abi: getABI(config.observer, 'Observer'),
         functionName: 'liquidityDetails',
         args: [instrumentAddress, expiry, tickDelta],
         blockNumber,
