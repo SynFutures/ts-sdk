@@ -2,6 +2,8 @@ import type { Address } from 'viem';
 import { MAX_TICK, MIN_TICK, ZERO } from '../constants';
 
 const MAX_UINT_96 = (1n << 96n) - 1n;
+// LibConst.MAX_LIQUIDITY_PER_TICK (v3-contracts/contracts/libraries/LibConst.sol:35)
+const MAX_LIQUIDITY_PER_TICK = 22_207_294_062_581_639_591_684_044_079_603_746n;
 import {
     Errors,
     ErrorCode,
@@ -173,6 +175,16 @@ export class AddInput {
                 {
                     liquidity: liquidity.toString(),
                     minLiquidity: minLiquidity.toString(),
+                }
+            );
+        }
+        if (liquidity > MAX_LIQUIDITY_PER_TICK) {
+            throw Errors.validation(
+                `AddLiquidityExceedMax: range liquidity ${liquidity.toString()} exceeds MAX_LIQUIDITY_PER_TICK`,
+                ErrorCode.OVERFLOW,
+                {
+                    liquidity: liquidity.toString(),
+                    maxLiquidityPerTick: MAX_LIQUIDITY_PER_TICK.toString(),
                 }
             );
         }

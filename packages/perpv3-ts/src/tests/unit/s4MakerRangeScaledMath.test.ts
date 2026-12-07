@@ -504,6 +504,19 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
                 message: 'Add margin amount exceeds uint96',
             })
         );
+
+        // AddLiquidityExceedMax: large uint96 margin at low tick overflows MAX_LIQUIDITY_PER_TICK
+        const maxAlignedUint96 = maxUint96 - (maxUint96 % 10n ** 12n);
+        const lowPriceSnap = buildS4Snapshot({ ammTick: -200_000, rangeSpacing: 50, imr: 1000 });
+        expect(() =>
+            new AddInput(TRADER, maxAlignedUint96, -201_000, -199_000).simulate(lowPriceSnap, userSetting)
+        ).toThrow(
+            expect.objectContaining({
+                name: 'ValidationError',
+                code: ErrorCode.OVERFLOW,
+                message: expect.stringContaining('AddLiquidityExceedMax'),
+            })
+        );
     });
 });
 
@@ -901,5 +914,73 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         expect(depth.right.map((level) => level.tick)).toEqual([50]);
         expect(depth.left.map((level) => level.tick)).toEqual([48]);
         expect(depth.right[0]!.base - depthWithoutOrder.right[0]!.base).toBeCloseTo(2, 12);
+
+        // Adding a 1-base ask at endTick when size > tickDelta increases depth by exactly 1 WAD (no extra AMM interval)
+        const baseAt0 = {
+            amm: { sqrtPX96: tickToSqrtX96(0), tick: 0, liquidity: 1_000_000n * WAD },
+            tids: [-3, 2],
+            blockInfo: { height: 1, timestamp: 1 },
+            length: 1,
+            size: 5,
+            stepRatio: 1,
+            tickDelta: 2,
+        };
+        const noOrderAt2 = getDepthRangeDataByLiquidityDetails(
+            {
+                ...baseAt0,
+                pearls: [
+                    { liquidityNet: 0n, left: 0n },
+                    { liquidityNet: 0n, left: 0n },
+                ],
+                tick2Pearl: new Map([
+                    [-3, { liquidityNet: 0n, left: 0n }],
+                    [2, { liquidityNet: 0n, left: 0n }],
+                ]),
+            },
+            5,
+            1
+        );
+        const with1AskAt2 = getDepthRangeDataByLiquidityDetails(
+            {
+                ...baseAt0,
+                pearls: [
+                    { liquidityNet: 0n, left: 0n },
+                    { liquidityNet: 0n, left: -1n * WAD },
+                ],
+                tick2Pearl: new Map([
+                    [-3, { liquidityNet: 0n, left: 0n }],
+                    [2, { liquidityNet: 0n, left: -1n * WAD }],
+                ]),
+            },
+            5,
+            1
+        );
+        expect(with1AskAt2.right[0]!.base - noOrderAt2.right[0]!.base).toBeCloseTo(1, 12);
+
+        // Authorized liquidators can batch-place while placePaused is true, and Map-like pearlNonces work
+        const pausedSnap = buildS4Snapshot({
+            ammTick: 0,
+            orderSpacing: 5,
+            minMarginAmount: 1_000_000_000_000_000n,
+            placePaused: true,
+        });
+        const liquidatorSetting = new UserSetting({ deadlineSeconds: 600, slippageBps: 50, leverageWad: 5n * WAD });
+        const pausedBatch = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            6n * WAD,
+            { ticks: [-10, -5] },
+            BatchOrderSizeDistribution.FLAT
+        );
+        expect(() => pausedBatch.simulate(pausedSnap, liquidatorSetting)).toThrow('Placing orders is paused');
+        const mapLike = {
+            get: (tick: number) => (tick === -10 ? 3 : undefined),
+        } as unknown as ReadonlyMap<number, number>;
+        const liqResult = pausedBatch.simulate(pausedSnap, liquidatorSetting, {
+            isAuthorizedLiquidator: true,
+            pearlNonces: mapLike,
+        });
+        expect(liqResult.failures).toEqual([]);
+        expect(liqResult.orders[0]?.simulation.order.nonce).toBe(3);
     });
 });

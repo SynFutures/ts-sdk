@@ -29,6 +29,11 @@ export interface ScaledLimitOrderSimulateOptions {
      * and propagates an uncertain slot against `MAX_ORDER_OR_RANGE` for subsequent batch levels.
      */
     pearlNonces?: ReadonlyMap<number, number> | Readonly<Record<number, number>>;
+    /**
+     * When true, mirrors `Instrument._onlyPlaceNotPaused` allowing authorized liquidators
+     * to place batch orders while `placePaused` is enabled (still enforcing `isTradable()`).
+     */
+    isAuthorizedLiquidator?: boolean;
 }
 
 function getKnownPearlNonce(
@@ -36,7 +41,9 @@ function getKnownPearlNonce(
     tick: number
 ): number | undefined {
     if (!pearlNonces) return undefined;
-    if (pearlNonces instanceof Map) return pearlNonces.get(tick);
+    if (typeof (pearlNonces as ReadonlyMap<number, number>).get === 'function') {
+        return (pearlNonces as ReadonlyMap<number, number>).get(tick);
+    }
     const record = pearlNonces as Readonly<Record<number, number>>;
     return Object.prototype.hasOwnProperty.call(record, tick) ? record[tick] : undefined;
 }
@@ -121,7 +128,9 @@ export class ScaledLimitOrderInput {
         userSetting.validateLeverage(instrumentSetting.maxLeverage);
 
         // Instrument.batchPlace checks _onlyPlaceNotPaused(), onlyTradeable(expiry), and amm.status != DORMANT upfront
-        const tradability = snapshot.isOrderPlacementTradable();
+        const tradability = options?.isAuthorizedLiquidator
+            ? snapshot.isTradable()
+            : snapshot.isOrderPlacementTradable();
         if (!tradability.tradable) {
             throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
         }

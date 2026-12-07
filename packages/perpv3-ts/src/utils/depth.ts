@@ -125,10 +125,6 @@ export function buildDepthLevels(
         if (endPage < length) {
             let endBaseQuantity = page2BaseQuantity.get(endPage) ?? ZERO;
             endBaseQuantity += absBigInt(endPearl.left);
-            const targetPX96 = tickToSqrtX96(endTick);
-            if (currentPX96 !== targetPX96) {
-                endBaseQuantity += calcDeltaBase(currentPX96, targetPX96, currentLiquidity, false);
-            }
             page2BaseQuantity.set(endPage, endBaseQuantity);
             lastPageTick.set(endPage, endTick);
         }
