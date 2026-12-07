@@ -12,7 +12,7 @@ import {
     wadToTick,
     wadToSqrtX96,
 } from '../math';
-import { ZERO, MIN_INT_24, MAX_INT_24, MIN_TICK, MAX_TICK, MAX_UINT_16, ONE_RATIO, Q96, WAD } from '../constants';
+import { ZERO, MIN_TICK, MAX_TICK, MAX_UINT_16, ONE_RATIO, Q96, WAD } from '../constants';
 import { Errors, ErrorCode } from './error';
 import { Order } from './order';
 import {
@@ -469,6 +469,27 @@ export class PairSnapshot {
                         totalFee: quotation.fee,
                     };
                 }
+                const maxTotalRatioBig = (quotation.fee * ratioBaseBig) / entryNotional;
+                const cappedMaxTotalRatio =
+                    maxTotalRatioBig > BigInt(maxFeeRatio) ? maxFeeRatio : Number(maxTotalRatioBig);
+                const maxStabilityFeeRatio = Math.max(0, cappedMaxTotalRatio - baseFeeRatio);
+                if (maxStabilityFeeRatio <= limitStabilityFeeRatio) {
+                    return {
+                        stabilityFee: ZERO,
+                        stabilityFeeRatio: 0,
+                        totalFee: quotation.fee,
+                    };
+                }
+                throw Errors.validation(
+                    `TradeStabilityFeeLimit: ambiguous rounded stability fee ratio [0, ${maxStabilityFeeRatio}] may exceed limit ${limitStabilityFeeRatio} without stabilityFeeRatioParam`,
+                    ErrorCode.INVALID_PARAM,
+                    {
+                        minStabilityFeeRatio: 0,
+                        maxStabilityFeeRatio,
+                        limitStabilityFeeRatio,
+                        stabilityFee: ZERO.toString(),
+                    }
+                );
             } else {
                 const stabilityFee = quotation.fee - baseFee;
                 const minTotalRatioBig = ((quotation.fee - 1n) * ratioBaseBig + entryNotional) / entryNotional;
@@ -557,7 +578,7 @@ export class PairSnapshot {
      */
     maxPermittedStabilityFeeRatio(
         _quotationWithSize: QuotationWithSize,
-        tradeParam: TradeParam,
+        _tradeParam: TradeParam,
         initialStabilityFeeRatio: number,
         options?: { limitStabilityFeeRatio?: number }
     ): number {
@@ -566,13 +587,6 @@ export class PairSnapshot {
         }
         const limitStabilityCap = options?.limitStabilityFeeRatio ?? 0;
         if (limitStabilityCap <= initialStabilityFeeRatio) {
-            return initialStabilityFeeRatio;
-        }
-        const isNoLimit =
-            tradeParam.size > ZERO
-                ? BigInt(tradeParam.limitTick) === MAX_INT_24
-                : tradeParam.size < ZERO && BigInt(tradeParam.limitTick) === MIN_INT_24;
-        if (isNoLimit) {
             return initialStabilityFeeRatio;
         }
 
@@ -697,7 +711,8 @@ export class PairSnapshot {
      */
     updateAmmFundingIndex(timestamp?: number): Amm {
         const amm = this.amm;
-        const timeElapsed = (timestamp ?? this.blockInfo.timestamp) - amm.timestamp;
+        const targetTimestamp = timestamp ?? this.blockInfo.timestamp;
+        const timeElapsed = targetTimestamp - amm.timestamp;
 
         if (amm.expiry !== PERP_EXPIRY || timeElapsed <= 0) {
             return amm;
@@ -713,7 +728,10 @@ export class PairSnapshot {
         const receiverSize = longPayShort ? amm.totalShort : amm.totalLong;
 
         if (payerSize === ZERO) {
-            return amm;
+            return {
+                ...amm,
+                timestamp: targetTimestamp,
+            };
         }
 
         // Calculate funding fee index based on time elapsed
@@ -749,6 +767,7 @@ export class PairSnapshot {
 
         return {
             ...amm,
+            timestamp: targetTimestamp,
             longFundingIndex,
             shortFundingIndex,
             insuranceFund: updatedInsuranceFund,

@@ -266,8 +266,14 @@ export class Position {
         const closedValue = wmul(markPrice, abs(this.size)) - remainingValue;
         const tradeLoss = isBuy ? worstNotional - closedValue : closedValue - worstNotional;
         let worstCost: bigint;
-        if (effectiveFeeRatio === undefined || hasNoTradeLimit(tradeParam)) {
+        if (effectiveFeeRatio === undefined) {
             worstCost = tradeLoss + totalFee;
+        } else if (hasNoTradeLimit(tradeParam)) {
+            worstCost =
+                tradeLoss +
+                (extraSellStabilityFee
+                    ? max(totalFee, wmulUp(entryNotional, ratioToWad(effectiveFeeRatio)))
+                    : totalFee);
         } else if (isBuy) {
             const worstFee =
                 worstNotional >= entryNotional

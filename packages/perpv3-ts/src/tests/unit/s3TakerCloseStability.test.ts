@@ -1035,4 +1035,106 @@ describe('S3.5 PairSnapshot wdivUp deviation and Base stabilityFee simulation', 
             }
         }
     });
+
+    it('budgets bounded buy fee at limitTick even without extra stability fee, honors cap on no-limit, advances amm.timestamp, and bounds tiny Base legacy fees', () => {
+        const benchmark = 100n * WAD;
+        const snapshot = buildSnapshot({
+            decimals: 18,
+            imr: 1000,
+            mmr: 500,
+            tradingFeeRatio: 50,
+            markPrice: benchmark,
+            benchmarkPrice: benchmark,
+            stabilityFeeRatioParam: packStabilityFeeParam(0, 0, 4, 0),
+        });
+        const baseQuote = buildQuotation(snapshot, 1n * WAD, {
+            benchmark,
+            sqrtFairPX96: wadToSqrtX96(benchmark),
+            sqrtPostFairPX96: wadToSqrtX96(benchmark),
+            entryNotional: 100n * WAD,
+            postTick: 0,
+        });
+
+        // 1. Bounded max-leverage buy with limitStabilityFeeRatio = 0 still budgets worst-case trading fee at limitTick
+        const maxLevWithSlippage = new UserSetting({ deadlineSeconds: 600, slippageBps: 500, leverageWad: 10n * WAD });
+        const [boundedOpenParam] = new TradeInput(TRADER, 1n * WAD, Side.LONG).simulate(
+            snapshot,
+            baseQuote,
+            maxLevWithSlippage
+        );
+        const worstBuyNotional = wmul(contractTickToWad(boundedOpenParam.limitTick), 1n * WAD);
+        const worstBuyQuote = buildQuotation(snapshot, 1n * WAD, {
+            benchmark,
+            sqrtFairPX96: wadToSqrtX96(benchmark),
+            sqrtPostFairPX96: wadToSqrtX96(benchmark),
+            entryNotional: worstBuyNotional,
+            postTick: 0,
+        });
+        const [, worstBuySim] = new TradeInput(TRADER, 1n * WAD, Side.LONG, boundedOpenParam.amount, {
+            limitTick: boundedOpenParam.limitTick,
+        }).simulate(snapshot, worstBuyQuote, maxLevWithSlippage);
+        expect(worstBuySim.postPosition.isImrSafe(snapshot.amm, 1000, true, benchmark)).toBe(true);
+
+        // 2. No-limit sentinel (MAX_INT_24) still respects limitStabilityFeeRatio in maxPermittedStabilityFeeRatio
+        const noLimitParam = {
+            expiry: PERP_EXPIRY,
+            size: 1n * WAD,
+            amount: 0n,
+            limitTick: Number(MAX_INT_24),
+            deadline: 1_700_000_600,
+        };
+        expect(snapshot.maxPermittedStabilityFeeRatio(baseQuote, noLimitParam, 0, { limitStabilityFeeRatio: 50 })).toBe(
+            50
+        );
+
+        // 3. updateAmmFundingIndex advances amm.timestamp so consecutive calls at the same block don't double-charge funding
+        const fundedSnap = buildSnapshot({
+            decimals: 18,
+            markPrice: WAD,
+            benchmarkPrice: WAD,
+            ammTick: 100,
+            blockTimestamp: 1_700_003_600,
+            position: new Position(50n * WAD, 1n * WAD, WAD, 0n, 0n),
+        });
+        const fundedSnapWithOi = fundedSnap.with({
+            amm: { ...fundedSnap.amm, totalLong: 10n * WAD, totalShort: 10n * WAD },
+        });
+        const [, firstAdjust] = new AdjustInput(TRADER, 1n * WAD, true).simulate(fundedSnapWithOi, maxLevWithSlippage);
+        expect(firstAdjust.updatedAmm.timestamp).toBe(1_700_003_600);
+        const secondSnap = fundedSnapWithOi.with({
+            amm: firstAdjust.updatedAmm,
+            portfolio: { ...fundedSnapWithOi.portfolio, position: firstAdjust.postPosition },
+        });
+        const [, secondAdjust] = new AdjustInput(TRADER, 1n * WAD, true).simulate(secondSnap, maxLevWithSlippage);
+        expect(secondAdjust.updatedAmm.longFundingIndex).toBe(firstAdjust.updatedAmm.longFundingIndex);
+        expect(secondAdjust.postPosition.balance).toBe(firstAdjust.postPosition.balance + 1n * WAD);
+
+        // 4. Tiny Base legacy trade (entryNotional < 10_000n) with quotation.fee === baseFee applies rounded-fee upper bound
+        const legacyBaseSnap = buildSnapshot({
+            decimals: 18,
+            imr: 1000,
+            mmr: 500,
+            tradingFeeRatio: 5,
+            protocolFeeRatio: 0,
+            markPrice: benchmark,
+            benchmarkPrice: benchmark,
+            gate: BASE_LEGACY_GATE,
+        });
+        const tinyQuote = buildQuotation(legacyBaseSnap, 1n, {
+            benchmark,
+            sqrtFairPX96: wadToSqrtX96(benchmark),
+            sqrtPostFairPX96: wadToSqrtX96(106n * WAD),
+            entryNotional: 100n,
+            fee: 1n, // wmulUp(100, 5e14) === 1n, upper-bound total ratio = (1 * 10_000) / 100 = 100 -> max stability = 95
+            postTick: 583,
+        });
+        expect(() => legacyBaseSnap.evaluateTradeStabilityFee(tinyQuote, { limitStabilityFeeRatio: 50 })).toThrow(
+            'ambiguous rounded stability fee ratio [0, 95]'
+        );
+        expect(legacyBaseSnap.evaluateTradeStabilityFee(tinyQuote, { limitStabilityFeeRatio: 95 })).toEqual({
+            stabilityFee: 0n,
+            stabilityFeeRatio: 0,
+            totalFee: 1n,
+        });
+    });
 });

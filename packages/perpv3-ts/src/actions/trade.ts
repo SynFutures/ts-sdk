@@ -226,14 +226,21 @@ export class TradeInput {
                 stabilityFeeRatio,
                 effectiveOptions
             );
-            let sizingFee = totalFee;
-            if (worstStabilityFeeRatio > stabilityFeeRatio) {
-                const worstNotional = isLong
+            const isNoLimit = isLong
+                ? BigInt(tradeParam.limitTick) === MAX_INT_24
+                : BigInt(tradeParam.limitTick) === MIN_INT_24;
+            const worstNotional =
+                isLong && !isNoLimit
                     ? max(
                           quotationWithSize.quotation.entryNotional,
                           wmul(contractTickToWad(tradeParam.limitTick), quotationWithSize.baseQuantity)
                       )
                     : quotationWithSize.quotation.entryNotional;
+            let sizingFee = totalFee;
+            if (
+                worstNotional > quotationWithSize.quotation.entryNotional ||
+                worstStabilityFeeRatio > stabilityFeeRatio
+            ) {
                 sizingFee = max(
                     totalFee,
                     wmulUp(worstNotional, ratioToWad(tradingFeeRatio + protocolFeeRatio + worstStabilityFeeRatio))

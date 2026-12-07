@@ -39,7 +39,7 @@ export class AdjustInput {
      * - Rounds positive deposits up to whole quote-token atoms via `LibAccount.pullMargin`
      * - Enforces `ForbidNegativeAdjust` and `maxWithdrawableMargin` on negative adjustments
      */
-    simulate(snapshot: PairSnapshot, userSetting: UserSetting): [AdjustParam, AdjustSimulation] {
+    simulate(snapshot: PairSnapshot, userSetting: UserSetting): [AdjustParam, AdjustSimulation & { updatedAmm: Amm }] {
         const { instrumentSetting, portfolio } = snapshot;
         const markPrice = snapshot.priceData.markPrice;
         const initialPosition = Position.ensureInstance(portfolio.position);
@@ -111,7 +111,7 @@ export class AdjustInput {
             deadline: userSetting.getDeadline(snapshot.blockInfo.timestamp),
         };
 
-        const simulation: AdjustSimulation = {
+        const simulation: AdjustSimulation & { updatedAmm: Amm } = {
             postPosition,
             updatedAmm,
         };
@@ -158,5 +158,5 @@ export interface AdjustSimulation {
     /** Position state after the margin/leverage adjustment */
     postPosition: Position;
     /** AMM state after advancing perpetual funding indices via `snapshot.updateAmmFundingIndex()` */
-    updatedAmm: Amm;
+    updatedAmm?: Amm;
 }
