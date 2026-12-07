@@ -1,21 +1,100 @@
 import type { Address } from 'viem';
-import { abs, ratioToWad, sqrtX96ToTick, tickToSqrtX96, tickToWad, wadToTick, wdiv, wdivUp, wmulDown } from '../math';
+import {
+    abs,
+    mulDiv,
+    ratioToWad,
+    sqrtX96ToTick,
+    tickToSqrtX96,
+    tickToWad,
+    wadToTick,
+    wdiv,
+    wdivUp,
+    wmul,
+    wmulDown,
+} from '../math';
 import {
     DEFAULT_DEADLINE_SECONDS,
     DEFAULT_FUNDING_HOUR,
     MAX_TICK,
     MIN_SQRT_RATIO,
     MAX_SQRT_RATIO,
+    MAX_UINT_16,
+    MAX_UINT_24,
+    MAX_UINT_64,
     MIN_TICK,
     ONE_RATIO,
     Q96,
     RATIO_BASE,
+    RATIO_SCALER,
     WAD,
 } from '../constants';
 import { tickToDisplayWad } from '../math';
 import { Errors, ErrorCode } from './error';
 import { Condition, Side, sideSign, type QuoteParam, type Setting } from './contract';
 import { TICK_DELTA_MAX } from './range';
+
+const STABILITY_PARAM_SCALER = 10n ** 16n;
+
+function contractTickToWad(tick: number): bigint {
+    const sqrtPX96 = tickToSqrtX96(tick);
+    const px96 = mulDiv(sqrtPX96, sqrtPX96, Q96);
+    return mulDiv(px96, WAD, Q96);
+}
+
+export interface StabilityFeeRatioParam {
+    a: bigint;
+    b: bigint;
+    c: bigint;
+    d: bigint;
+}
+
+export type QuoteParamWithStability = QuoteParam & {
+    /**
+     * Optional packed uint64 Base stability fee parameter `(d:uint8 << 56) | (c:uint16 << 40) | (b:uint16 << 24) | a:uint24`.
+     * Leave `undefined` when the deployment or query does not expose Base's 6-field `QuoteParam`.
+     */
+    stabilityFeeRatioParam?: bigint | number;
+};
+
+/**
+ * Unpack Base's uint64 `stabilityFeeRatioParam` into WAD-scaled polynomial coefficients,
+ * matching `LibParam.extractFeeRatioParams` (`LibMath.s2w(x) = x * 10^16`).
+ */
+export function extractStabilityFeeRatioParam(stabilityFeeRatioParam: bigint | number): StabilityFeeRatioParam {
+    const packed = typeof stabilityFeeRatioParam === 'number' ? BigInt(stabilityFeeRatioParam) : stabilityFeeRatioParam;
+    if (typeof stabilityFeeRatioParam === 'number' && !Number.isSafeInteger(stabilityFeeRatioParam)) {
+        throw Errors.validation('stabilityFeeRatioParam must be a safe integer or bigint', ErrorCode.INVALID_PARAM, {
+            stabilityFeeRatioParam,
+        });
+    }
+    if (packed < 0n || packed > MAX_UINT_64) {
+        throw Errors.validation('stabilityFeeRatioParam out of uint64 range', ErrorCode.INVALID_PARAM, {
+            stabilityFeeRatioParam: packed.toString(),
+        });
+    }
+    const a = (packed & MAX_UINT_24) * STABILITY_PARAM_SCALER;
+    const b = ((packed >> 24n) & MAX_UINT_16) * STABILITY_PARAM_SCALER;
+    const c = ((packed >> 40n) & MAX_UINT_16) * STABILITY_PARAM_SCALER;
+    const d = ((packed >> 56n) & 0xffn) * STABILITY_PARAM_SCALER;
+    return { a, b, c, d };
+}
+
+/**
+ * Compute Base's `stabilityFeeRatio` (in basis points, uint16) from post-trade deviation in WAD,
+ * matching `Oyster.stabilityFeeRatio` (`Oyster.sol`).
+ */
+export function calcStabilityFeeRatio(deviationRatioWad: bigint, param: StabilityFeeRatioParam): number {
+    const tempStabilityRatio = wmul(deviationRatioWad, param.c) - param.d;
+    const clamped = tempStabilityRatio >= 0n ? tempStabilityRatio : 0n;
+    const stabilityRatio = (clamped + RATIO_SCALER - 1n) / RATIO_SCALER;
+    if (stabilityRatio > MAX_UINT_16) {
+        throw Errors.validation('CrazyDeviation: stability fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
+            deviationRatioWad: deviationRatioWad.toString(),
+            stabilityRatio: stabilityRatio.toString(),
+        });
+    }
+    return Number(stabilityRatio);
+}
 
 const MAX_DEADLINE = 0xffff_ffff;
 export const MAX_SLIPPAGE = RATIO_BASE;
@@ -103,10 +182,24 @@ export class UserSetting {
      */
     getTradeLimitTick(tradePrice: bigint, side: Side): number {
         const sign = sideSign(side);
+        if (sign === 0) {
+            throw Errors.validation('Trade side must be LONG or SHORT', ErrorCode.INVALID_PARAM, { side });
+        }
+        if (tradePrice <= 0n) {
+            throw Errors.validation('Trade price must be positive', ErrorCode.INVALID_PARAM, {
+                tradePrice: tradePrice.toString(),
+            });
+        }
         if (sign < 0 && this.slippage === MAX_SLIPPAGE) return MIN_TICK;
         const limitPrice = (tradePrice * (ONE_RATIO + BigInt(sign * this.slippage))) / ONE_RATIO;
+        if (sign < 0 && limitPrice <= contractTickToWad(MIN_TICK)) return MIN_TICK;
+        if (sign > 0 && limitPrice >= contractTickToWad(MAX_TICK)) return MAX_TICK;
+
         const limitTick = wadToTick(limitPrice);
-        return sign > 0 ? limitTick : limitTick + 1;
+        if (sign > 0) {
+            return limitTick < MAX_TICK && contractTickToWad(limitTick + 1) <= limitPrice ? limitTick + 1 : limitTick;
+        }
+        return contractTickToWad(limitTick) < limitPrice ? Math.min(MAX_TICK, limitTick + 1) : limitTick;
     }
 
     /**
@@ -164,7 +257,8 @@ export class InstrumentSetting {
     // Quote-related fields (grouped together)
     public readonly quoteAddress: Address;
     public readonly quoteDecimals: number;
-    public readonly quoteParam: QuoteParam;
+    public readonly quoteParam: QuoteParamWithStability;
+    public readonly stabilityFeeRatioParam?: bigint;
 
     // Margin ratios
     public readonly initialMarginRatio: number;
@@ -182,7 +276,7 @@ export class InstrumentSetting {
     public readonly rangeSpacing: number;
 
     constructor(
-        setting: Setting,
+        setting: Omit<Setting, 'param'> & { param: QuoteParamWithStability },
         condition: Condition,
         pearlSpacing: number,
         orderSpacing: number,
@@ -197,7 +291,30 @@ export class InstrumentSetting {
         // Quote-related fields (grouped together)
         this.quoteAddress = setting.quote;
         this.quoteDecimals = setting.decimals;
-        this.quoteParam = setting.param;
+        const quoteParamWithStability = setting.param as QuoteParamWithStability;
+        if (quoteParamWithStability.stabilityFeeRatioParam !== undefined) {
+            const rawParam = quoteParamWithStability.stabilityFeeRatioParam;
+            if (typeof rawParam === 'number' && !Number.isSafeInteger(rawParam)) {
+                throw Errors.validation(
+                    'stabilityFeeRatioParam must be a safe integer or bigint',
+                    ErrorCode.INVALID_PARAM,
+                    {
+                        stabilityFeeRatioParam: rawParam,
+                    }
+                );
+            }
+            const normalizedParam = BigInt(rawParam);
+            if (normalizedParam < 0n || normalizedParam > MAX_UINT_64) {
+                throw Errors.validation('stabilityFeeRatioParam out of uint64 range', ErrorCode.INVALID_PARAM, {
+                    stabilityFeeRatioParam: normalizedParam.toString(),
+                });
+            }
+            this.stabilityFeeRatioParam = normalizedParam;
+            this.quoteParam = { ...setting.param, stabilityFeeRatioParam: normalizedParam };
+        } else {
+            this.stabilityFeeRatioParam = undefined;
+            this.quoteParam = setting.param;
+        }
 
         // Margin ratios
         this.initialMarginRatio = setting.initialMarginRatio;
@@ -308,10 +425,27 @@ export class InstrumentSetting {
     }
 
     /**
+     * Round a positive WAD margin amount up to whole quote-token atoms, matching `LibAccount.pullMargin`.
+     * For example, for 6-decimal USDC (`scaler = 10^12`), `1` wei WAD rounds up to `10^12` WAD (`1` atom).
+     */
+    roundUpMarginPull(amountWad: bigint): bigint {
+        if (amountWad <= 0n) {
+            return 0n;
+        }
+        if (this.quoteDecimals >= 18) {
+            return amountWad;
+        }
+        const scaler = 10n ** BigInt(18 - this.quoteDecimals);
+        return ((amountWad + scaler - 1n) / scaler) * scaler;
+    }
+
+    /**
      * Align limit order target price to the nearest order spacing tick
      */
     alignLimitOrderTargetPrice(price: bigint): { alignedTick: number; alignedPrice: bigint } {
-        const alignedTick = this.alignOrderTick(wadToTick(price));
+        const floorTick = wadToTick(price);
+        const exactOrFloorTick = floorTick < MAX_TICK && tickToWad(floorTick + 1) <= price ? floorTick + 1 : floorTick;
+        const alignedTick = this.alignOrderTick(exactOrFloorTick);
         const alignedPrice = tickToDisplayWad(alignedTick);
         return { alignedTick, alignedPrice };
     }

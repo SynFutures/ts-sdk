@@ -1,6 +1,14 @@
-import type { ContractDeployment } from '../../abis';
+import type { Deployment } from '../../abis';
 import type { Address, Hex } from 'viem';
-import { Side, UserSetting, type BatchPlaceParam } from '../../types';
+import { Side, UserSetting } from '../../types';
+import type { EncodeBatchPlaceParam } from '../../utils/encode';
+
+export {
+    GATE_NATIVE_TOKEN_ADDRESS,
+    ONE_CLICK_ROUTER_EXECUTE_ABI,
+    isGateNativeToken,
+    normalizeGateTokenAddress,
+} from './shared';
 
 /**
  * Transaction parameters returned by all encoding methods
@@ -14,15 +22,52 @@ export interface TransactionParam {
     value?: bigint;
 }
 
+export type RouterType = 'oneClick' | 'gelato';
+
+export type OneClickRouterRoute = {
+    route: 'oneClick';
+    routerType?: 'oneClick';
+    traderAddress: Address;
+    routerAddress: Address;
+    subAccountAddress?: never;
+};
+
+export type GelatoRouterRoute = {
+    route: 'router';
+    /** Legacy `route: 'router'` remains dedicated to Gelato for 1.0.1 narrowing compatibility. */
+    routerType?: 'gelato';
+    traderAddress: Address;
+    routerAddress: Address;
+    subAccountAddress: Address;
+};
+
+export type RouterRoute = OneClickRouterRoute | GelatoRouterRoute;
+
 export type TransactionRoute =
-    | { route: 'direct'; traderAddress?: never; routerAddress?: never; subAccountAddress?: never }
-    | { route: 'for'; traderAddress: Address; routerAddress?: never; subAccountAddress?: never }
-    | { route: 'router'; traderAddress: Address; routerAddress: Address; subAccountAddress: Address };
+    | {
+          route: 'direct';
+          routerType?: never;
+          traderAddress?: never;
+          routerAddress?: never;
+          subAccountAddress?: never;
+      }
+    | {
+          route: 'for';
+          routerType?: never;
+          traderAddress: Address;
+          routerAddress?: never;
+          subAccountAddress?: never;
+      }
+    | GelatoRouterRoute;
+
+export type CalldataRoute = TransactionRoute | OneClickRouterRoute;
 
 export type CancelOrderEncodingOptions = TransactionRoute & { maxCancelCount?: number };
 
+export type CancelOrderCalldataOptions = CalldataRoute & { maxCancelCount?: number };
+
 export interface InstrumentEncodingBaseParam {
-    instrument: ContractDeployment;
+    instrument: Deployment;
     expiry: number;
 }
 
@@ -36,10 +81,12 @@ export interface MarketOrderEncodingParam extends InstrumentEncodingBaseParam {
     margin: bigint;
     limitTick: number;
     userSetting: UserSetting;
+    limitStabilityFeeRatio?: number;
+    referralCode?: string;
 }
 
 export interface MarketOrderEncoder {
-    encodeMarketOrder(param: MarketOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeMarketOrder(param: MarketOrderEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -52,10 +99,11 @@ export interface LimitOrderEncodingParam extends InstrumentEncodingBaseParam {
     amount: bigint;
     tick: number;
     userSetting: UserSetting;
+    referralCode?: string;
 }
 
 export interface LimitOrderEncoder {
-    encodeLimitOrder(param: LimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeLimitOrder(param: LimitOrderEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -68,7 +116,7 @@ export interface CancelOrderEncodingParam extends InstrumentEncodingBaseParam {
 }
 
 export interface CancelOrderEncoder {
-    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderEncodingOptions): TransactionParam;
+    encodeCancelOrder(param: CancelOrderEncodingParam, options?: CancelOrderCalldataOptions): TransactionParam;
 }
 
 /**
@@ -79,10 +127,11 @@ export interface AdjustMarginEncodingParam extends InstrumentEncodingBaseParam {
     transferIn: boolean; // true to transfer in, false to transfer out, different from contract
     margin: bigint; // Margin amount to adjust, netSize: param.margin * sideSign(by transferIn)
     userSetting: UserSetting;
+    referralCode?: string;
 }
 
 export interface AdjustMarginEncoder {
-    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeAdjustMargin(param: AdjustMarginEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -96,15 +145,16 @@ export interface BatchPlaceScaledLimitOrderEncodingParam extends InstrumentEncod
     ticks: number[]; // Array of tick levels
     ratios: number[]; // Size distribution ratios (must sum to 10000)
     userSetting: UserSetting;
+    referralCode?: string;
 }
 
 /** A simulation supplies the exact signed size, price levels, ratios and snapshot deadline. */
 export type BatchPlaceEncodingInput =
     | BatchPlaceScaledLimitOrderEncodingParam
-    | { instrument: InstrumentEncodingBaseParam['instrument']; batchPlaceParam: BatchPlaceParam };
+    | { instrument: InstrumentEncodingBaseParam['instrument']; batchPlaceParam: EncodeBatchPlaceParam };
 
 export interface BatchPlaceScaledLimitOrderEncoder {
-    encodeBatchPlaceScaledLimitOrder(param: BatchPlaceEncodingInput, options?: TransactionRoute): TransactionParam;
+    encodeBatchPlaceScaledLimitOrder(param: BatchPlaceEncodingInput, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -120,10 +170,17 @@ export interface CrossLimitOrderEncodingParam extends InstrumentEncodingBasePara
     tradeMargin: bigint; // Margin for market trade
     orderMargin: bigint; // Margin for limit order
     userSetting: UserSetting;
+    limitStabilityFeeRatio?: number;
+    referralCode?: string;
 }
 
 export interface CrossLimitOrderEncoder {
-    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: TransactionRoute): TransactionParam;
+    /**
+     * Use `route: 'for'` to build an inner Instrument.multicall for an external Gelato wrapper.
+     * Use `route: 'oneClick'` for OneClickRouter, whose Instrument rejects handler multicalls
+     * with `NotAllowedViaHandler()`.
+     */
+    encodeCrossLimitOrder(param: CrossLimitOrderEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -149,10 +206,11 @@ export interface AddLiquidityEncodingParam extends InstrumentEncodingBaseParam {
     amount: bigint;
     limitTicks: number; // use encodeLiquidityLimitTicks to get it from sqrtPX96 and slippage
     userSetting: UserSetting;
+    referralCode?: string;
 }
 
 export interface AddLiquidityEncoder {
-    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeAddLiquidity(param: AddLiquidityEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -167,7 +225,7 @@ export interface RemoveLiquidityEncodingParam extends InstrumentEncodingBasePara
 }
 
 export interface RemoveLiquidityEncoder {
-    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: TransactionRoute): TransactionParam;
+    encodeRemoveLiquidity(param: RemoveLiquidityEncodingParam, options?: CalldataRoute): TransactionParam;
 }
 
 export interface SettleEncodingParam extends InstrumentEncodingBaseParam {
@@ -187,7 +245,7 @@ export interface DepositEncodingParam {
 }
 
 export interface DepositEncoder {
-    encodeDeposit(param: DepositEncodingParam, gate: ContractDeployment, options?: TransactionRoute): TransactionParam;
+    encodeDeposit(param: DepositEncodingParam, gate: Deployment, options?: CalldataRoute): TransactionParam;
 }
 
 /**
@@ -199,11 +257,7 @@ export interface WithdrawEncodingParam {
 }
 
 export interface WithdrawEncoder {
-    encodeWithdraw(
-        param: WithdrawEncodingParam,
-        gate: ContractDeployment,
-        options?: TransactionRoute
-    ): TransactionParam;
+    encodeWithdraw(param: WithdrawEncodingParam, gate: Deployment, options?: CalldataRoute): TransactionParam;
 }
 
 export interface ApproveEncodingParam {

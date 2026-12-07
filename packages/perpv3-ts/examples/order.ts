@@ -143,12 +143,16 @@ export async function demoCrossLimitOrder(context: DemoContext, side: Side = Sid
     console.log(`🔍 Calculating size needed to push price to ${formatTick(targetTickForPush)}...`);
 
     // Get swap quote first to know the actual market size
+    if (!isRpcConfig(perpClient.config) || snapshot.isPendingBlock || snapshot.blockInfo.height <= 0) {
+        throw new Error('Cross-limit pricing requires a mined RPC snapshot');
+    }
     const crossMarketSwapQuote = await buildInquireByTickResult(
         perpClient.instrumentAddress,
         perpClient.expiry,
         side,
         targetTickForPush,
-        perpClient.config
+        perpClient.config,
+        { blockNumber: BigInt(snapshot.blockInfo.height) }
     );
 
     const actualMarketQuantity = abs(crossMarketSwapQuote.size);

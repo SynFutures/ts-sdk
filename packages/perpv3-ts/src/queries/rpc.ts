@@ -1,10 +1,10 @@
 import { buildDepthLevels } from '../utils/depth';
 import type { Address } from 'viem';
-import { zeroAddress } from 'viem';
+import { parseAbi, zeroAddress } from 'viem';
 import { getABI } from '../abis';
 import type { IFuturesOrderBook, IFuturesOrderBookAllSteps, OrderDataFromApi } from '../apis/interfaces';
 import { alphaWadToTickDelta, ratioToWad } from '../math';
-import { RATIO_BASE, WAD } from '../constants';
+import { MAX_UINT_64, RATIO_BASE, WAD } from '../constants';
 import {
     Order,
     PairSnapshot,
@@ -17,9 +17,13 @@ import {
     type PriceData,
     type Quotation,
     type QuoteState,
+    type SettingWithStability,
 } from '../types';
 import type { ReadOptions, RpcConfig, SnapshotReadOptions } from './config';
 import { createObservedSnapshot } from '../types/snapshot';
+
+const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
+const QUERY_SETTING_ABI = parseAbi(['function querySetting(uint256[]) view returns (uint256[])']);
 
 function rpcClient({ publicClient, chainId }: RpcConfig) {
     if (publicClient.chain && publicClient.chain.id !== chainId) {
@@ -47,39 +51,98 @@ export async function fetchOnchainContext(
     signedSize?: bigint,
     options?: SnapshotReadOptions
 ): Promise<PairSnapshot> {
-    const { blockNumber, blockTag, pearlTicks } = options ?? {};
+    const { blockNumber, blockTag } = options ?? {};
     const client = rpcClient(config);
-    const observer = {
-        address: config.observer.address,
-        abi: currentObserverAbi(config),
-    } as const;
+    const observer = { address: config.observer.address, abi: currentObserverAbi(config) } as const;
     const contextCall = {
         ...observer,
         functionName: 'fetchOnChainContext',
         args: [instrumentAddress, expiry, traderAddress ?? zeroAddress, signedSize ?? 0n],
     } as const;
+    const ticks = [...new Set(options?.pearlTicks)];
+    const pearlCall = { ...observer, functionName: 'getPearls', args: [instrumentAddress, expiry, ticks] } as const;
+    let pearls: readonly { nonce: number }[] | undefined;
 
     let ctx: OnchainContext;
-    let pearlNonces: Map<number, number> | undefined;
-    if (pearlTicks?.length) {
-        // Both Observer reads must execute in one EVM state, including when the caller requests pending.
-        const ticks = [...new Set(pearlTicks)];
-        const [rawContext, pearls] = await client.multicall({
-            contracts: [
-                contextCall,
-                { ...observer, functionName: 'getPearls', args: [instrumentAddress, expiry, ticks] },
-            ],
-            allowFailure: false,
+    let setting: SettingWithStability;
+    if (blockTag === 'pending' && config.chainId === 8453 && typeof client.multicall === 'function') {
+        const multicallAddress = client.chain?.contracts?.multicall3?.address;
+        const request = {
+            ...(multicallAddress ? { multicallAddress } : { deployless: true }),
+            allowFailure: true,
             batchSize: 0,
-            deployless: !client.chain?.contracts?.multicall3,
-            blockNumber,
             blockTag,
-        });
-        if (pearls.length !== ticks.length) throw new Error('Observer returned an unexpected number of pearls');
-        ctx = rawContext as OnchainContext;
-        pearlNonces = new Map(ticks.map((tick, i) => [tick, pearls[i].nonce]));
+        } as const;
+        const baseCalls = [
+            contextCall,
+            {
+                address: instrumentAddress,
+                abi: QUERY_SETTING_ABI,
+                functionName: 'querySetting',
+                args: [[5n]],
+            },
+        ] as const;
+        const [contextResult, settingResult, pearlResult] = ticks.length
+            ? await client.multicall({ ...request, contracts: [...baseCalls, pearlCall] })
+            : await client.multicall({ ...request, contracts: baseCalls });
+        if (pearlResult) {
+            if (pearlResult.status === 'failure') throw pearlResult.error;
+            pearls = pearlResult.result;
+        }
+        if (contextResult.status === 'failure') {
+            throw contextResult.error;
+        }
+        ctx = contextResult.result as OnchainContext;
+        setting = ctx.setting;
+        if (setting.param.stabilityFeeRatioParam === undefined) {
+            if (settingResult.status === 'failure') {
+                throw settingResult.error;
+            }
+            const [slot5] = settingResult.result;
+            if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+            setting = {
+                ...setting,
+                param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 },
+            };
+        }
     } else {
-        ctx = (await client.readContract({ ...contextCall, blockNumber, blockTag })) as OnchainContext;
+        if (ticks.length) {
+            const [rawContext, currentPearls] = await client.multicall({
+                contracts: [contextCall, pearlCall],
+                allowFailure: false,
+                batchSize: 0,
+                deployless: !client.chain?.contracts?.multicall3,
+                blockNumber,
+                blockTag,
+            });
+            ctx = rawContext as OnchainContext;
+            pearls = currentPearls;
+        } else {
+            ctx = (await client.readContract({ ...contextCall, blockNumber, blockTag })) as OnchainContext;
+        }
+        setting = ctx.setting;
+        if (
+            setting.param.stabilityFeeRatioParam === undefined &&
+            (config.chainId === 8453 || setting.gate.toLowerCase() === BASE_MAINNET_LEGACY_GATE)
+        ) {
+            // Base packs the uint64 rate parameters into bits 160..223 of QuoteParam at offset 5.
+            const snapshotBlock =
+                blockTag === 'pending'
+                    ? undefined
+                    : (blockNumber ?? (ctx.blockInfo.height > 0 ? BigInt(ctx.blockInfo.height) : undefined));
+            const [slot5] = await client.readContract({
+                address: instrumentAddress,
+                abi: QUERY_SETTING_ABI,
+                functionName: 'querySetting',
+                args: [[5n]],
+                ...(snapshotBlock !== undefined ? { blockNumber: snapshotBlock } : { blockTag }),
+            });
+            if (slot5 === undefined) throw new Error('Base querySetting returned no QuoteParam word at offset 5');
+            setting = {
+                ...setting,
+                param: { ...setting.param, stabilityFeeRatioParam: (slot5 >> 160n) & MAX_UINT_64 },
+            };
+        }
     }
 
     // Normalize portfolio arrays
@@ -162,9 +225,11 @@ export async function fetchOnchainContext(
         feeder1UpdatedAt: ctx.priceData.feeder1UpdatedAt,
     };
 
+    if (pearls && pearls.length !== ticks.length) throw new Error('Observer returned an unexpected number of pearls');
+    const pearlNonces = pearls && new Map(pearls.map((pearl, i) => [ticks[i], pearl.nonce]));
     return createObservedSnapshot(
         {
-            setting: ctx.setting,
+            setting,
             condition: ctx.condition,
             amm: ctx.amm,
             priceData,
@@ -173,6 +238,7 @@ export async function fetchOnchainContext(
             portfolio,
             quotation: signedSize !== undefined ? ctx.quotation : undefined,
             quoteState: includePortfolio ? quoteState : null,
+            isPendingBlock: blockTag === 'pending',
         },
         pearlNonces
     );
@@ -231,7 +297,7 @@ export async function fetchLiquidityDetails(
 
     const [rawAmm, rawTids, rawPearls, rawBlockInfo] = (await rpcClient(config).readContract({
         address: config.observer.address,
-        abi: getABI(config.observer.version, 'Observer'),
+        abi: getABI(config.observer, 'Observer'),
         functionName: 'liquidityDetails',
         args: [instrumentAddress, expiry, tickDelta],
         blockNumber,

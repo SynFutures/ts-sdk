@@ -132,7 +132,8 @@
                         "entrySocialLossIndex": "0",
                         "entryFundingIndex": "2920812895983985913539"
                     },
-                    "marginAdjusted": false
+                    "marginAdjusted": false,
+                    "stabilityFee": "0"
                 }
             }
         },
@@ -268,7 +269,8 @@
                         "entrySocialLossIndex": "0",
                         "entryFundingIndex": "0"
                     },
-                    "marginAdjusted": false
+                    "marginAdjusted": false,
+                    "stabilityFee": "0"
                 }
             }
         },
@@ -403,7 +405,8 @@
                         "entrySocialLossIndex": "0",
                         "entryFundingIndex": "9749087299161150366"
                     },
-                    "marginAdjusted": false
+                    "marginAdjusted": false,
+                    "stabilityFee": "0"
                 }
             }
         }
@@ -520,11 +523,11 @@
             "net": "25000000000000000000",
             "simulation": {
                 "postPosition": {
-                    "balance": "425000000000000000000",
+                    "balance": "424999877202201915025",
                     "size": "12000000000000000",
                     "entryNotional": "610000000000000000000",
                     "entrySocialLossIndex": "0",
-                    "entryFundingIndex": "2920823129133826328134"
+                    "entryFundingIndex": "2920812895983985913539"
                 }
             }
         }

@@ -220,6 +220,7 @@ export interface TradeParam {
     amount: bigint;
     limitTick: number;
     deadline: number;
+    limitStabilityFeeRatio?: number;
 }
 
 export interface FillParam {

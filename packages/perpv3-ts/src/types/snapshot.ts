@@ -1,8 +1,26 @@
-import { abs, wdiv, wmul, sqrtX96ToWad, ratioToWad, mulDivNearest, wadToTick, wadToSqrtX96 } from '../math';
-import { ZERO, MIN_TICK, MAX_TICK, MAX_UINT_24 } from '../constants';
+import {
+    abs,
+    max,
+    mulDiv,
+    wdiv,
+    wdivUp,
+    wmul,
+    wmulUp,
+    sqrtX96ToWad,
+    ratioToWad,
+    mulDivNearest,
+    wadToTick,
+    wadToSqrtX96,
+} from '../math';
+import { ZERO, MIN_TICK, MAX_TICK, MAX_UINT_16, MAX_UINT_24, ONE_RATIO, Q96, WAD } from '../constants';
 import { Errors, ErrorCode } from './error';
 import { Order } from './order';
-import { InstrumentSetting } from './setting';
+import {
+    InstrumentSetting,
+    calcStabilityFeeRatio,
+    extractStabilityFeeRatioParam,
+    type QuoteParamWithStability,
+} from './setting';
 import { QuotationWithSize } from './quotation';
 import { Position } from './position';
 import { Range } from './range';
@@ -18,6 +36,7 @@ import {
     type QuoteState,
     type BlockInfo,
     type PlaceParam,
+    type TradeParam,
     type OnchainContext,
 } from './contract';
 import type { Address } from 'viem';
@@ -39,10 +58,51 @@ import { formatExpiryLabel } from '../utils/expiry';
  *
  * This class wraps the raw `OnchainContext` contract struct with computed properties and methods.
  */
-type SnapshotInput = Omit<OnchainContext, 'quoteState'> & {
+const BASE_MAINNET_LEGACY_GATE = '0x208b443983d8bcc8578e9d86db23fba547071270';
+
+export type SettingWithStability = Omit<OnchainContext['setting'], 'param'> & {
+    param: QuoteParamWithStability;
+};
+
+export interface TradeStabilityEvaluation {
+    stabilityFee: bigint;
+    stabilityFeeRatio: number;
+    totalFee: bigint;
+}
+
+type SnapshotInput = Omit<OnchainContext, 'quoteState' | 'setting'> & {
+    setting: SettingWithStability;
     quoteState: QuoteState | null;
     priceSource?: 'reported' | 'estimated';
+    /**
+     * Explicit Base stability-fee deployment capability override.
+     * When omitted, Base capability is inferred when `setting.param.stabilityFeeRatioParam !== undefined`
+     * or `setting.gate` matches the Base Mainnet legacy Gate deployment.
+     */
+    hasStabilityFee?: boolean;
+    /**
+     * True when the snapshot was fetched against `blockTag: 'pending'` so downstream helpers
+     * do not treat an unmined `blockInfo.height` as a pinnable mined block number.
+     */
+    isPendingBlock?: boolean;
 };
+
+function contractSqrtX96ToWad(sqrtPX96: bigint): bigint {
+    const px96 = mulDiv(sqrtPX96, sqrtPX96, Q96);
+    return mulDiv(px96, WAD, Q96);
+}
+
+function calcDeviationRatioWad(priceA: bigint, priceB: bigint): bigint {
+    const maxPrice = priceA >= priceB ? priceA : priceB;
+    const minPrice = priceA >= priceB ? priceB : priceA;
+    if (minPrice === ZERO) {
+        throw Errors.validation('Benchmark and fair prices must be positive', ErrorCode.INVALID_PARAM, {
+            priceA: priceA.toString(),
+            priceB: priceB.toString(),
+        });
+    }
+    return wdivUp(maxPrice - minPrice, minPrice);
+}
 
 // A second RPC read can see a different state at the same height. Only the snapshot
 // returned by the joint Observer read owns its nonces. Derived snapshots have no entry.
@@ -66,6 +126,8 @@ export class PairSnapshot {
     public readonly quoteState: QuoteState | null;
     public readonly priceSource: 'reported' | 'estimated';
     public readonly quotation?: Quotation;
+    public readonly hasStabilityFee?: boolean;
+    public readonly isPendingBlock: boolean;
 
     constructor(options: SnapshotInput) {
         this.blockInfo = options.blockInfo;
@@ -74,6 +136,8 @@ export class PairSnapshot {
         this.priceSource = options.priceSource ?? 'reported';
         this.portfolio = options.portfolio;
         this.quoteState = options.quoteState;
+        this.hasStabilityFee = options.hasStabilityFee;
+        this.isPendingBlock = options.isPendingBlock ?? false;
         // Extract pair identification from priceData and amm
         this.instrumentAddress = options.priceData.instrument;
         this.expiry = options.amm.expiry;
@@ -166,6 +230,8 @@ export class PairSnapshot {
             portfolio: overrides.portfolio ?? this.portfolio,
             quoteState: overrides.quoteState === undefined ? this.quoteState : overrides.quoteState,
             priceSource: overrides.priceSource ?? this.priceSource,
+            hasStabilityFee: overrides.hasStabilityFee === undefined ? this.hasStabilityFee : overrides.hasStabilityFee,
+            isPendingBlock: overrides.isPendingBlock === undefined ? this.isPendingBlock : overrides.isPendingBlock,
             quotation,
         });
     }
@@ -297,12 +363,12 @@ export class PairSnapshot {
     validateNegativeAdjustFairDeviation(): void {
         const { instrumentSetting } = this;
         const markPrice = this.priceData.markPrice;
-        const fair = sqrtX96ToWad(this.amm.sqrtPX96);
+        const fair = contractSqrtX96ToWad(this.amm.sqrtPX96);
         const imrWad = ratioToWad(instrumentSetting.imr);
         const deviation = wdiv(abs(fair - markPrice), markPrice);
 
         if (deviation > imrWad) {
-            throw Errors.validation('Fair price deviation too large', ErrorCode.INVALID_PARAM, {
+            throw Errors.validation('ForbidNegativeAdjust: Fair price deviation too large', ErrorCode.INVALID_PARAM, {
                 fair: fair.toString(),
                 markPrice: markPrice.toString(),
                 deviation: deviation.toString(),
@@ -312,44 +378,193 @@ export class PairSnapshot {
     }
 
     /**
-     * Validate trade context with full validation.
-     * Checks condition, status, price deviation, and minimum trade value.
+     * Evaluate fair-vs-benchmark deviation and Base stability fee for a quoted trade.
      *
-     * @param quotationWithSize - Quotation with size for the trade
-     * @param prePosition - Position before the trade (defaults to portfolio.position if not provided)
-     * @throws {SimulationError} If instrument is not tradable (condition, status)
-     * @throws {ValidationError} If validation fails (price deviation, minimum trade value)
+     * - Uses contract-exact `wdivUp(max - min, min(fair, benchmark))` (`Oyster.deviationRatioWad`).
+     * - Distinguishes `stabilityFeeRatioParam === undefined` (unavailable / non-Base 5-field `QuoteParam`)
+     *   from `stabilityFeeRatioParam === 0n` (Base 6-field `QuoteParam` explicitly configured to zero).
+     * - Enforces `limitStabilityFeeRatio` (defaults to `0`, matching `TradeStabilityFeeLimit` on Base).
      */
-    validateTradeContext(quotationWithSize: QuotationWithSize, prePosition?: Position): void {
-        const { instrumentSetting, portfolio } = this;
-        const position = prePosition ?? Position.ensureInstance(portfolio.position);
-
-        // Check if instrument is tradable
-        const tradability = this.isTradable();
-        if (!tradability.tradable) {
-            throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
+    evaluateTradeStabilityFee(
+        quotationWithSize: QuotationWithSize,
+        options?: { limitStabilityFeeRatio?: number }
+    ): TradeStabilityEvaluation {
+        const { instrumentSetting } = this;
+        const limitStabilityFeeRatio = options?.limitStabilityFeeRatio ?? 0;
+        if (
+            !Number.isInteger(limitStabilityFeeRatio) ||
+            limitStabilityFeeRatio < 0 ||
+            limitStabilityFeeRatio > Number(MAX_UINT_16)
+        ) {
+            throw Errors.validation('limitStabilityFeeRatio must be an integer uint16', ErrorCode.INVALID_PARAM, {
+                limitStabilityFeeRatio,
+            });
         }
 
-        // Check 3: Price deviation check (only prevents trades that INCREASE deviation)
-        // Contract: checkDeviation() only reverts if price moves FURTHER from benchmark
-        // Allows trades that move price CLOSER to benchmark, even if already deviated
-        const benchmark = quotationWithSize.quotation.benchmark;
-        const prevFair = sqrtX96ToWad(quotationWithSize.quotation.sqrtFairPX96);
-        const postFair = sqrtX96ToWad(quotationWithSize.quotation.sqrtPostFairPX96);
+        const quotation = quotationWithSize.quotation;
+        const benchmark = quotation.benchmark;
+        const prevFair = contractSqrtX96ToWad(quotation.sqrtFairPX96);
+        const postFair = contractSqrtX96ToWad(quotation.sqrtPostFairPX96);
 
-        // Calculate deviation ratios
-        const prevDeviation = wdiv(abs(prevFair - benchmark), benchmark);
-        const postDeviation = wdiv(abs(postFair - benchmark), benchmark);
-
-        // Use MMR as threshold (matching contract's checkDeviation logic)
+        const prevDeviation = calcDeviationRatioWad(prevFair, benchmark);
+        const postDeviation = calcDeviationRatioWad(postFair, benchmark);
         const mmrWad = ratioToWad(instrumentSetting.mmr);
 
-        // Check if price crossed benchmark (flipped sides)
         const prevAbove = prevFair >= benchmark;
         const postAbove = postFair >= benchmark;
         const flipped = prevAbove !== postAbove;
+        const exceedsMmr = postDeviation > mmrWad && (flipped || postDeviation > prevDeviation);
 
-        // Case 1: Price crossed benchmark
+        const { tradingFeeRatio, protocolFeeRatio } = instrumentSetting.quoteParam;
+        const entryNotional = quotation.entryNotional;
+        const baseFeeRatio = tradingFeeRatio + protocolFeeRatio;
+        const maxFeeRatio = Number(MAX_UINT_16);
+        if (baseFeeRatio > maxFeeRatio) {
+            throw Errors.validation('CrazyDeviation: total fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
+                tradingFeeRatio,
+                protocolFeeRatio,
+            });
+        }
+        const baseFee = entryNotional > ZERO ? wmulUp(entryNotional, ratioToWad(baseFeeRatio)) : ZERO;
+
+        const stabilityParam = instrumentSetting.stabilityFeeRatioParam;
+        const isBaseLegacyGate =
+            this.hasStabilityFee !== false &&
+            (this.hasStabilityFee === true || instrumentSetting.gateAddress.toLowerCase() === BASE_MAINNET_LEGACY_GATE);
+
+        if (this.hasStabilityFee !== false && stabilityParam !== undefined) {
+            if (!exceedsMmr || stabilityParam === 0n) {
+                return {
+                    stabilityFee: ZERO,
+                    stabilityFeeRatio: 0,
+                    totalFee: quotation.fee,
+                };
+            }
+
+            const fparam = extractStabilityFeeRatioParam(stabilityParam);
+            const stabilityFeeRatio = calcStabilityFeeRatio(postDeviation, fparam);
+            if (baseFeeRatio + stabilityFeeRatio > maxFeeRatio) {
+                throw Errors.validation('CrazyDeviation: total fee ratio overflows uint16', ErrorCode.INVALID_PARAM, {
+                    tradingFeeRatio,
+                    protocolFeeRatio,
+                    stabilityFeeRatio,
+                });
+            }
+            const expectedTotalFee =
+                stabilityFeeRatio > 0 && entryNotional > ZERO
+                    ? wmulUp(entryNotional, ratioToWad(baseFeeRatio + stabilityFeeRatio))
+                    : baseFee;
+            const stabilityFee = expectedTotalFee > baseFee ? expectedTotalFee - baseFee : ZERO;
+
+            if (stabilityFeeRatio > limitStabilityFeeRatio) {
+                throw Errors.validation(
+                    `TradeStabilityFeeLimit: stability fee ratio ${stabilityFeeRatio} exceeds limit ${limitStabilityFeeRatio}`,
+                    ErrorCode.INVALID_PARAM,
+                    {
+                        stabilityFeeRatio,
+                        limitStabilityFeeRatio,
+                        stabilityFee: stabilityFee.toString(),
+                        postDeviation: postDeviation.toString(),
+                        maxDeviation: mmrWad.toString(),
+                    }
+                );
+            }
+
+            const totalFee = quotation.fee >= expectedTotalFee ? quotation.fee : quotation.fee + stabilityFee;
+            return {
+                stabilityFee,
+                stabilityFeeRatio,
+                totalFee,
+            };
+        }
+
+        if (isBaseLegacyGate && entryNotional > ZERO && quotation.fee >= baseFee) {
+            const ratioBaseBig = BigInt(ONE_RATIO);
+            if (quotation.fee === baseFee) {
+                if (entryNotional >= ratioBaseBig) {
+                    return {
+                        stabilityFee: ZERO,
+                        stabilityFeeRatio: 0,
+                        totalFee: quotation.fee,
+                    };
+                }
+                const maxTotalRatioBig = (quotation.fee * ratioBaseBig) / entryNotional;
+                const cappedMaxTotalRatio =
+                    maxTotalRatioBig > BigInt(maxFeeRatio) ? maxFeeRatio : Number(maxTotalRatioBig);
+                const maxStabilityFeeRatio = Math.max(0, cappedMaxTotalRatio - baseFeeRatio);
+                if (maxStabilityFeeRatio <= limitStabilityFeeRatio) {
+                    return {
+                        stabilityFee: ZERO,
+                        stabilityFeeRatio: 0,
+                        totalFee: quotation.fee,
+                    };
+                }
+                throw Errors.validation(
+                    `TradeStabilityFeeLimit: ambiguous rounded stability fee ratio [0, ${maxStabilityFeeRatio}] may exceed limit ${limitStabilityFeeRatio} without stabilityFeeRatioParam`,
+                    ErrorCode.INVALID_PARAM,
+                    {
+                        minStabilityFeeRatio: 0,
+                        maxStabilityFeeRatio,
+                        limitStabilityFeeRatio,
+                        stabilityFee: ZERO.toString(),
+                    }
+                );
+            } else {
+                const stabilityFee = quotation.fee - baseFee;
+                const minTotalRatioBig = ((quotation.fee - 1n) * ratioBaseBig + entryNotional) / entryNotional;
+                if (minTotalRatioBig > BigInt(maxFeeRatio)) {
+                    throw Errors.validation(
+                        'CrazyDeviation: total fee ratio overflows uint16',
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            tradingFeeRatio,
+                            protocolFeeRatio,
+                            stabilityFeeRatio: minTotalRatioBig.toString(),
+                            stabilityFee: stabilityFee.toString(),
+                        }
+                    );
+                }
+                const stabilityFeeRatio = Math.max(1, Number(minTotalRatioBig) - baseFeeRatio);
+                const maxTotalRatioBig = max(minTotalRatioBig, (quotation.fee * ratioBaseBig) / entryNotional);
+                const cappedMaxTotalRatio =
+                    maxTotalRatioBig > BigInt(maxFeeRatio) ? maxFeeRatio : Number(maxTotalRatioBig);
+                const maxStabilityFeeRatio = Math.max(stabilityFeeRatio, cappedMaxTotalRatio - baseFeeRatio);
+
+                if (stabilityFeeRatio > limitStabilityFeeRatio) {
+                    throw Errors.validation(
+                        `TradeStabilityFeeLimit: stability fee ratio ${stabilityFeeRatio} exceeds limit ${limitStabilityFeeRatio}`,
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            stabilityFeeRatio,
+                            limitStabilityFeeRatio,
+                            stabilityFee: stabilityFee.toString(),
+                            postDeviation: postDeviation.toString(),
+                            maxDeviation: mmrWad.toString(),
+                        }
+                    );
+                }
+                if (limitStabilityFeeRatio > 0 && maxStabilityFeeRatio > limitStabilityFeeRatio) {
+                    throw Errors.validation(
+                        `TradeStabilityFeeLimit: ambiguous rounded stability fee ratio [${stabilityFeeRatio}, ${maxStabilityFeeRatio}] may exceed limit ${limitStabilityFeeRatio} without stabilityFeeRatioParam`,
+                        ErrorCode.INVALID_PARAM,
+                        {
+                            minStabilityFeeRatio: stabilityFeeRatio,
+                            maxStabilityFeeRatio,
+                            limitStabilityFeeRatio,
+                            stabilityFee: stabilityFee.toString(),
+                        }
+                    );
+                }
+                return {
+                    stabilityFee,
+                    stabilityFeeRatio,
+                    totalFee: quotation.fee,
+                };
+            }
+        }
+
+        // Non-Base deployment (or unavailable stabilityFeeRatioParam without on-chain fee evidence):
+        // enforce Oyster.checkDeviation hard revert above MMR.
         if (flipped && postDeviation > mmrWad) {
             throw Errors.validation('Trade crosses benchmark with excessive deviation', ErrorCode.INVALID_PARAM, {
                 benchmark: benchmark.toString(),
@@ -359,7 +574,6 @@ export class PairSnapshot {
             });
         }
 
-        // Case 2: Price moved further from benchmark (deviation increased)
         if (!flipped && postDeviation > prevDeviation && postDeviation > mmrWad) {
             throw Errors.validation('Trade would increase price deviation beyond limit', ErrorCode.INVALID_PARAM, {
                 prevDeviation: prevDeviation.toString(),
@@ -367,6 +581,86 @@ export class PairSnapshot {
                 maxDeviation: mmrWad.toString(),
             });
         }
+
+        return {
+            stabilityFee: ZERO,
+            stabilityFeeRatio: 0,
+            totalFee: quotation.fee,
+        };
+    }
+
+    /**
+     * Upper-bound the stability fee ratio permitted on-chain by `limitStabilityFeeRatio`.
+     * Because `Oyster.swap` checks `limitTick` against *average strike* while `calcStabilityFeeRatio`
+     * evaluates *post-trade fair price*, `limitTick` does not bound `postFair`; any Base deployment
+     * with non-zero stability fees can incur up to `min(limitStabilityCap, MAX_UINT_16 - baseFeeRatio)`.
+     */
+    maxPermittedStabilityFeeRatio(
+        _quotationWithSize: QuotationWithSize,
+        _tradeParam: TradeParam,
+        initialStabilityFeeRatio: number,
+        options?: { limitStabilityFeeRatio?: number }
+    ): number {
+        if (this.hasStabilityFee === false) {
+            return 0;
+        }
+        const limitStabilityCap = options?.limitStabilityFeeRatio ?? 0;
+        if (limitStabilityCap <= initialStabilityFeeRatio) {
+            return initialStabilityFeeRatio;
+        }
+
+        const { tradingFeeRatio, protocolFeeRatio } = this.instrumentSetting.quoteParam;
+        const baseFeeRatio = tradingFeeRatio + protocolFeeRatio;
+        const maxAllowedByUint16 = Math.max(0, Number(MAX_UINT_16) - baseFeeRatio);
+        const effectiveCap = Math.min(limitStabilityCap, maxAllowedByUint16);
+        if (effectiveCap <= initialStabilityFeeRatio) {
+            return initialStabilityFeeRatio;
+        }
+
+        const stabilityParam = this.instrumentSetting.stabilityFeeRatioParam;
+        if (stabilityParam !== undefined) {
+            if (stabilityParam === 0n) {
+                return 0;
+            }
+            return Math.max(initialStabilityFeeRatio, effectiveCap);
+        }
+
+        const isBaseLegacyGate =
+            this.hasStabilityFee === true ||
+            this.instrumentSetting.gateAddress.toLowerCase() === BASE_MAINNET_LEGACY_GATE;
+        if (isBaseLegacyGate) {
+            return Math.max(initialStabilityFeeRatio, effectiveCap);
+        }
+
+        return initialStabilityFeeRatio;
+    }
+
+    /**
+     * Validate trade context with full validation.
+     * Checks condition, status, price deviation / Base stability fee, and minimum trade value.
+     *
+     * @param quotationWithSize - Quotation with size for the trade
+     * @param prePosition - Position before the trade (defaults to portfolio.position if not provided)
+     * @param options - Optional Base `limitStabilityFeeRatio` cap (defaults to `0`)
+     * @throws {SimulationError} If instrument is not tradable (condition, status)
+     * @throws {ValidationError} If validation fails (price deviation, stability fee cap, minimum trade value)
+     */
+    validateTradeContext(
+        quotationWithSize: QuotationWithSize,
+        prePosition?: Position,
+        options?: { limitStabilityFeeRatio?: number }
+    ): void {
+        const { instrumentSetting, portfolio } = this;
+        const position = prePosition ?? Position.ensureInstance(portfolio.position);
+
+        // Check if instrument is tradable
+        const tradability = this.isTradable();
+        if (!tradability.tradable) {
+            throw Errors.simulation(tradability.reason || 'Instrument not tradable', ErrorCode.SIMULATION_FAILED);
+        }
+
+        // Check 3: Price deviation / Base stability fee check
+        this.evaluateTradeStabilityFee(quotationWithSize, options);
 
         // Check 4: Minimum trade value (only for opening NEW positions)
         // Contract (Oyster.sol:338-340): only checks when old.size == 0
@@ -436,14 +730,15 @@ export class PairSnapshot {
      */
     updateAmmFundingIndex(timestamp?: number): Amm {
         const amm = this.amm;
-        const timeElapsed = (timestamp ?? this.blockInfo.timestamp) - amm.timestamp;
+        const targetTimestamp = timestamp ?? this.blockInfo.timestamp;
+        const timeElapsed = targetTimestamp - amm.timestamp;
 
         if (amm.expiry !== PERP_EXPIRY || timeElapsed <= 0) {
             return amm;
         }
 
         const markPrice = this.priceData.markPrice;
-        const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
+        const fairPrice = contractSqrtX96ToWad(amm.sqrtPX96);
         const priceDiff = abs(fairPrice - markPrice);
         const longPayShort = fairPrice > markPrice;
 
@@ -452,7 +747,10 @@ export class PairSnapshot {
         const receiverSize = longPayShort ? amm.totalShort : amm.totalLong;
 
         if (payerSize === ZERO) {
-            return amm;
+            return {
+                ...amm,
+                timestamp: targetTimestamp,
+            };
         }
 
         // Calculate funding fee index based on time elapsed
@@ -488,6 +786,7 @@ export class PairSnapshot {
 
         return {
             ...amm,
+            timestamp: targetTimestamp,
             longFundingIndex,
             shortFundingIndex,
             insuranceFund: updatedInsuranceFund,
@@ -784,7 +1083,7 @@ export class PairSnapshot {
     isWithdrawalAllowed(): { allowed: boolean; reason?: string } {
         const { instrumentSetting } = this;
         const markPrice = this.priceData.markPrice;
-        const fair = sqrtX96ToWad(this.amm.sqrtPX96);
+        const fair = contractSqrtX96ToWad(this.amm.sqrtPX96);
         const imrWad = ratioToWad(instrumentSetting.imr);
         const deviation = wdiv(abs(fair - markPrice), markPrice);
 

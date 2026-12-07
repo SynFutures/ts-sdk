@@ -14,7 +14,11 @@ export class QuotationWithSize {
     public readonly size: bigint; // signed base size
     public readonly quotation: Quotation;
 
-    constructor(size: bigint, quotation: Quotation) {
+    constructor(
+        size: bigint,
+        quotation: Quotation,
+        public readonly blockNumber?: bigint
+    ) {
         this.size = size;
         this.quotation = quotation;
     }
@@ -87,22 +91,28 @@ export async function buildInquireByTickResult(
     targetTick: number,
     config: ApiConfig | RpcConfig,
     inquireResult?: {
-        firstQuote: QuotationWithSize;
+        blockNumber?: bigint;
+        firstQuote?: QuotationWithSize;
         secondQuote?: QuotationWithSize;
     }
 ): Promise<QuotationWithSize> {
     const isLong = side === Side.LONG;
     const primaryTick = isLong ? targetTick + 1 : targetTick - 1;
-    const primaryQuote =
-        inquireResult?.firstQuote ?? (await inquireByTick(instrumentAddress, expiry, primaryTick, config));
+    const blockNumber = inquireResult?.blockNumber;
+    async function quoteAtTick(tick: number, cached?: QuotationWithSize): Promise<QuotationWithSize> {
+        if (cached && (blockNumber === undefined || cached.blockNumber === blockNumber)) return cached;
+        const read = blockNumber === undefined ? undefined : { blockNumber };
+        const { size, quotation } = await inquireByTick(instrumentAddress, expiry, tick, config, read);
+        return new QuotationWithSize(size, quotation, blockNumber);
+    }
+    const primaryQuote = await quoteAtTick(primaryTick, inquireResult?.firstQuote);
 
     if (isLong ? primaryQuote.quotation.postTick > targetTick : primaryQuote.quotation.postTick < targetTick) {
-        return new QuotationWithSize(primaryQuote.size, primaryQuote.quotation);
+        return primaryQuote;
     }
 
     const secondaryTick = isLong ? primaryTick + 1 : primaryTick - 1;
-    const secondaryQuote =
-        inquireResult?.secondQuote ?? (await inquireByTick(instrumentAddress, expiry, secondaryTick, config));
+    const secondaryQuote = await quoteAtTick(secondaryTick, inquireResult?.secondQuote);
 
     if (!(isLong ? secondaryQuote.quotation.postTick > targetTick : secondaryQuote.quotation.postTick < targetTick)) {
         throw Errors.simulation('Failed to reach target tick with inquireByTick', ErrorCode.SIMULATION_FAILED, {
@@ -112,5 +122,5 @@ export async function buildInquireByTickResult(
         });
     }
 
-    return new QuotationWithSize(secondaryQuote.size, secondaryQuote.quotation);
+    return secondaryQuote;
 }
