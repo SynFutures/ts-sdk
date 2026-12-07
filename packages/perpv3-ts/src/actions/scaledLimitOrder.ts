@@ -253,7 +253,7 @@ export class ScaledLimitOrderInput {
 
                 // 5. Minimum order value check (Broker.sol:63-65)
                 const currentNonce = getKnownPearlNonce(options?.pearlNonces, tick);
-                const order = new Order(pulledAmount, signedPortionSize, tick, currentNonce ?? 0);
+                const order = new Order(pulledAmount, signedPortionSize, tick, currentNonce);
                 if (order.value < instrumentSetting.minOrderValue) {
                     throw Errors.validation(
                         'OrderTrivial: order value below minimum order value',
@@ -364,7 +364,8 @@ export class ScaledLimitOrderInput {
 export interface ScaledOrderDetail {
     ratio: number;
     param: PlaceParam;
-    simulation: PlaceSimulation;
+    /** The simulated nonce is unknown until the pearl is read at the snapshot block. */
+    simulation: PlaceSimulation<number | undefined>;
     /**
      * Note: minOrderSize can be derived from `instrumentSetting.minOrderSizeAtTick(param.tick)`
      */

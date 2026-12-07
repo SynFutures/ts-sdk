@@ -620,6 +620,7 @@ describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequ
         ).simulate(dupSnapshot, setting);
 
         expect(dupResult.orders[0]).not.toBeNull();
+        expect(dupResult.orders[0]?.simulation.order.nonce).toBeUndefined();
         expect(dupResult.orders[1]).toBeNull();
         expect(dupResult.orders[2]).not.toBeNull();
         expect(dupResult.failures).toEqual([

@@ -9,7 +9,7 @@ import {
     ScaledLimitOrderInput,
 } from '@synfutures/perpv3-ts/actions';
 import { CURRENT_INSTRUMENT_ABI } from '@synfutures/perpv3-ts/abis';
-import { Order, Side, buildInquireByTickResult } from '@synfutures/perpv3-ts/types';
+import { Side, buildInquireByTickResult } from '@synfutures/perpv3-ts/types';
 import { isRpcConfig } from '@synfutures/perpv3-ts/queries';
 import {
     encodeBatchPlaceParam,
@@ -376,18 +376,15 @@ export async function demoScaledLimitOrder(context: DemoContext): Promise<void> 
     }
 
     console.log(`✅ Scaled limit order simulation: ${validOrders.length} valid orders generated`);
-    // Display order information using Order methods
-    for (const orderDetail of validOrders) {
-        if (orderDetail) {
-            const order = new Order(orderDetail.param.amount, orderDetail.param.size, orderDetail.param.tick, 0);
-            console.log(
-                `  - Tick ${formatTick(orderDetail.param.tick)}: size=${formatWad(abs(orderDetail.param.size))}, price=${formatWad(order.targetPrice)}, value=${formatWad(order.value)}`
-            );
-        }
+    for (const {
+        simulation: { order },
+    } of validOrders) {
+        console.log(
+            `  - Tick ${formatTick(order.tick)}: size=${formatWad(abs(order.size))}, price=${formatWad(order.targetPrice)}, value=${formatWad(order.value)}`
+        );
     }
 
-    const alignedTicks = validOrders.map((order) => order.param.tick);
-    const ratios = validOrders.map((order) => order.ratio);
+    const alignedTicks = scaledResult.batchPlaceParam.ticks;
     const side = scaledOrderInput.side;
 
     // Re-validate ticks before batch placing
@@ -407,16 +404,7 @@ export async function demoScaledLimitOrder(context: DemoContext): Promise<void> 
         throw new Error('Scaled order ticks changed. Refresh the snapshot and simulate the complete batch again.');
     }
 
-    // Keep the simulated distribution intact: filtering ratios would no longer sum to 10,000.
-    const signedSize = side === Side.LONG ? scaledOrderInput.baseQuantity : -scaledOrderInput.baseQuantity;
-    const batchParam = encodeBatchPlaceParam({
-        expiry: perpClient.expiry,
-        ticks: validTicks,
-        ratios,
-        size: signedSize,
-        leverage: perpClient.userSetting.leverage,
-        deadline: perpClient.userSetting.getDeadline(),
-    });
+    const batchParam = encodeBatchPlaceParam(scaledResult.batchPlaceParam);
     const totalMargin = validOrders.reduce((sum, order) => sum + order.param.amount, 0n);
     const marginNeededInDecimals = wmul(totalMargin, 10n ** BigInt(instrumentSetting.quoteDecimals));
     await ensureMarginAndAllowance(snapshot, publicClient, walletClient, kit, marginNeededInDecimals);

@@ -15,16 +15,16 @@ import {
 import { MAX_UINT_24, MAX_UINT_48, RATIO_BASE, ZERO } from '../constants';
 import { Errors } from './error';
 
-export class Order {
+export class Order<Nonce extends number | undefined = number> {
     public readonly balance: bigint; // uint128
     public readonly size: bigint; // int128
     public readonly tick: number;
-    public readonly nonce: number;
+    public readonly nonce: Nonce;
 
     private readonly _contractPrice: bigint; // contract-exact price at tick
     private readonly _targetPrice: bigint; // display-rounded price at tick
 
-    constructor(balance: bigint, size: bigint, tick: number, nonce: number) {
+    constructor(balance: bigint, size: bigint, tick: number, nonce: Nonce) {
         this.balance = balance;
         this.size = size;
         this.tick = tick;
