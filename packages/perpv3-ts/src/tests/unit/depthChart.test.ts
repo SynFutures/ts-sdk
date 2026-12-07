@@ -57,7 +57,9 @@ describe('Depth chart helpers', () => {
         expect(bids).toHaveLength(1);
         expect(bids[0]!.tick).toBe(-1);
 
-        const expectedBidBase = tempRange.getDeltaBase(currPX96, sqrt0, liquidity, true);
+        const expectedBidBase =
+            tempRange.getDeltaBase(currPX96, sqrt0, liquidity, true) +
+            tempRange.getDeltaBase(sqrt0, tickToSqrtX96(-1), liquidity, true);
         const expectedBidBaseNumber = Number(formatUnits(expectedBidBase, 18));
         expect(bids[0]!.base).toBeCloseTo(expectedBidBaseNumber, 10);
     });
