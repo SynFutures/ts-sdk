@@ -1,0 +1,195 @@
+name: Security Scan
+
+on:
+    pull_request:
+    push:
+        branches: [main]
+    schedule:
+        - cron: '0 2 * * 1'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+# This repository is public. SynFutures/.github is private, so the reusable
+# workflow cannot be called from here. FAIL_ON_FINDINGS is the same switch the
+# other repositories pass as fail_on_findings. Leave it false until the
+# baseline is triaged, then set it to true.
+env:
+    FAIL_ON_FINDINGS: 'false'
+
+concurrency:
+    group: security-scan-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    osv-scanner:
+        name: OSV-Scanner (offline DB)
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Install verified OSV-Scanner v2.7.1
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  OSV_VERSION="v2.7.1"
+                  OSV_SHA256="fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+                  curl -fsSL "https://github.com/google/osv-scanner/releases/download/${OSV_VERSION}/osv-scanner_linux_amd64" \
+                    -o "${RUNNER_TEMP}/osv-scanner"
+                  echo "${OSV_SHA256}  ${RUNNER_TEMP}/osv-scanner" | sha256sum -c -
+                  chmod +x "${RUNNER_TEMP}/osv-scanner"
+                  "${RUNNER_TEMP}/osv-scanner" --version
+
+            - name: Run OSV-Scanner against local offline vulnerability DB
+              shell: bash
+              env:
+                  FAIL_ON_FINDINGS: ${{ env.FAIL_ON_FINDINGS }}
+              run: |
+                  set -euo pipefail
+                  REPORT="${RUNNER_TEMP}/osv-results.json"
+                  args=(scan source --download-offline-databases --offline --recursive --format json --output "${REPORT}")
+                  if [[ -f "osv-scanner.toml" ]]; then
+                    args+=(--config "osv-scanner.toml")
+                  fi
+                  args+=(.)
+                  set +e
+                  "${RUNNER_TEMP}/osv-scanner" "${args[@]}"
+                  rc=$?
+                  set -e
+
+                  # 0 = no vulns, 1 = vulns found, 128 = no packages found, other = tool error
+                  if [[ "${rc}" -eq 128 ]]; then
+                    echo "No supported lockfiles/manifests found; skipping cleanly."
+                    exit 0
+                  fi
+                  if [[ "${rc}" -ne 0 && "${rc}" -ne 1 ]]; then
+                    echo "::error::osv-scanner operational/coverage failure (exit code ${rc})"
+                    exit "${rc}"
+                  fi
+                  if [[ ! -s "${REPORT}" ]]; then
+                    echo "::error::osv-scanner did not produce a non-empty JSON report"
+                    exit 1
+                  fi
+
+                  python3 -I - "${REPORT}" "${rc}" "${FAIL_ON_FINDINGS}" >> "${GITHUB_STEP_SUMMARY}" << 'PY'
+                  import json, sys
+                  report_path, rc, fail_on = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+                  mode = "strict" if fail_on == "true" else "advisory"
+                  with open(report_path, "r", encoding="utf-8") as fh:
+                      data = json.load(fh)
+                  rows = []
+                  for res in data.get("results") or []:
+                      source = (res.get("source") or {}).get("path", "?")
+                      for pkg_entry in res.get("packages") or []:
+                          pkg = pkg_entry.get("package") or {}
+                          name = f"{pkg.get('name', '?')}@{pkg.get('version', '?')}"
+                          for vuln in pkg_entry.get("vulnerabilities") or []:
+                              rows.append((source, name, vuln.get("id", "?"), (vuln.get("summary") or "")[:90]))
+                  print(f"### OSV-Scanner (offline DB, {mode} — exit {rc})")
+                  print(f"- Findings: **{len(rows)}**")
+                  if rows:
+                      print("\n| Source | Package | Advisory ID | Summary |")
+                      print("|---|---|---|---|")
+                      for s, n, vid, summ in rows[:50]:
+                          print(f"| `{s}` | `{n}` | `{vid}` | {summ} |")
+                  PY
+
+                  if [[ "${rc}" -eq 1 && "${FAIL_ON_FINDINGS}" == "true" ]]; then
+                    exit 1
+                  fi
+                  if [[ "${rc}" -eq 1 ]]; then
+                    echo "OSV-Scanner found vulnerabilities (advisory mode: FAIL_ON_FINDINGS=false)."
+                  fi
+
+            - name: Upload OSV-Scanner report
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: osv-scanner-report
+                  path: ${{ runner.temp }}/osv-results.json
+                  retention-days: 14
+                  if-no-files-found: ignore
+
+    trivy-fs:
+        name: Trivy Filesystem & IaC
+        runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - name: Run Trivy filesystem scan
+              id: trivy_fs
+              continue-on-error: true
+              uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              with:
+                  version: v0.77.0
+                  scan-type: fs
+                  scan-ref: .
+                  scanners: vuln,misconfig,secret
+                  severity: HIGH,CRITICAL
+                  ignore-unfixed: true
+                  format: json
+                  output: ${{ runner.temp }}/trivy-fs-results.json
+                  exit-code: '1'
+
+            - name: Publish Trivy summary
+              if: always()
+              shell: bash
+              env:
+                  TRIVY_OUTCOME: ${{ steps.trivy_fs.outcome }}
+                  FAIL_ON_FINDINGS: ${{ env.FAIL_ON_FINDINGS }}
+              run: |
+                  set -euo pipefail
+                  REPORT="${RUNNER_TEMP}/trivy-fs-results.json"
+                  if [[ ! -s "${REPORT}" ]]; then
+                    echo "::error::Trivy did not produce a non-empty JSON report"
+                    exit 1
+                  fi
+                  python3 -I - "${REPORT}" "${FAIL_ON_FINDINGS}" >> "${GITHUB_STEP_SUMMARY}" << 'PY'
+                  import json, sys
+                  report_path, fail_on = sys.argv[1], sys.argv[2]
+                  mode = "strict" if fail_on == "true" else "advisory"
+                  with open(report_path, "r", encoding="utf-8") as fh:
+                      data = json.load(fh)
+                  rows = []
+                  for res in data.get("Results") or []:
+                      target = res.get("Target", "?")
+                      for v in res.get("Vulnerabilities") or []:
+                          rows.append(("vuln", v.get("Severity", "?"), target, f"{v.get('PkgName', '?')}@{v.get('InstalledVersion', '?')}", v.get("VulnerabilityID", "?")))
+                      for m in res.get("Misconfigurations") or []:
+                          rows.append(("misconfig", m.get("Severity", "?"), target, m.get("ID", "?"), (m.get("Title") or "")[:70]))
+                      for s in res.get("Secrets") or []:
+                          rows.append(("secret", s.get("Severity", "?"), target, s.get("RuleID", "?"), (s.get("Title") or "")[:70]))
+                  print(f"### Trivy Filesystem & IaC (v0.77.0, {mode})")
+                  print(f"- Findings (HIGH/CRITICAL, fixed): **{len(rows)}**")
+                  if rows:
+                      print("\n| Kind | Severity | Target | Package/Rule | ID/Title |")
+                      print("|---|---|---|---|---|")
+                      for kind, sev, tgt, pkg, vid in rows[:50]:
+                          print(f"| {kind} | {sev} | `{tgt}` | `{pkg}` | `{vid}` |")
+                  PY
+                  if [[ "${TRIVY_OUTCOME}" != "success" && "${FAIL_ON_FINDINGS}" == "true" ]]; then
+                    exit 1
+                  fi
+                  if [[ "${TRIVY_OUTCOME}" != "success" ]]; then
+                    echo "Trivy filesystem scan reported findings (advisory mode: FAIL_ON_FINDINGS=false)."
+                  fi
+
+            - name: Upload Trivy report
+              if: always()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: trivy-fs-report
+                  path: ${{ runner.temp }}/trivy-fs-results.json
+                  retention-days: 14
+                  if-no-files-found: error
