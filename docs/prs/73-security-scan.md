@@ -1,11 +1,11 @@
 # PR #73: Public-repo security scan
 
-| Field | Value |
-| --- | --- |
-| PR | [#73](https://github.com/SynFutures/ts-sdk/pull/73) |
-| Branch | `ci/security-scan-workflow` → `main` |
+| Field           | Value                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------- |
+| PR              | [#73](https://github.com/SynFutures/ts-sdk/pull/73)                                               |
+| Branch          | `ci/security-scan-workflow` → `main`                                                              |
 | Examined commit | [`2ab6bc7`](https://github.com/SynFutures/ts-sdk/commit/2ab6bc7adf30a239128ad95800178c9151f47de8) |
-| Date | 2026-12-11 21:42 `Asia/Shanghai` |
+| Date            | 2026-12-11 21:42 `Asia/Shanghai`                                                                  |
 
 `SynFutures/ts-sdk` is public. `SynFutures/.github` is private. A public repository cannot call that reusable workflow, which is why `9f68fc4` inlined the scan.
 
