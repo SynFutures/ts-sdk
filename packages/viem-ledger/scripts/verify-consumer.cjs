@@ -63,6 +63,7 @@ function checkInstall() {
     for (const [parents, dependency] of [
         [['@ledgerhq/device-management-kit'], 'uuid'],
         [['@ledgerhq/device-transport-kit-node-hid'], 'uuid'],
+        [['@ledgerhq/device-transport-kit-node-hid'], 'usb'],
         [['@ledgerhq/device-signer-kit-ethereum', 'ethers'], 'ws'],
         [['@ledgerhq/context-module', 'ethers'], 'ws'],
     ]) {

@@ -16,9 +16,10 @@ catalog:
     typescript: '7.0.2'
 
 overrides:
-    # The Ledger SDKs and ethers pin affected uuid and ws releases.
+    # The Ledger SDKs and ethers pin affected uuid, ws, and older usb releases (node-usb#962 hotplug cleanup fix).
     'uuid@11.0.3': '11.1.1'
     'ws@>=8.0.0 <8.23.0': '^8.23.0'
+    'usb@>=2.0.0 <2.19.2': '^2.19.2'
     # Jest and its Istanbul coverage tools still request affected glob and minimatch majors.
     'glob@>=9 <=14.0.1': '^14.0.2'
     'minimatch@>=7 <11.0.1': '^11.0.1'
