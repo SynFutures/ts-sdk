@@ -24,14 +24,19 @@ During Tier-2 cross-AI review of [AnchoredLabs/anchored-contracts#315](https://g
 +    'usb@>=2.0.0 <2.19.2': '^2.19.2'
 ```
 
-### `pnpm-lock.yaml` (excerpt — only `usb` changed; `patches/ledger-node-hid-1.0.1.patch` unchanged)
+### `pnpm-lock.yaml` (excerpt — `usb@2.18.0` → `2.19.2` + explicit GitHub Packages tarball URL for `@synfutures/v3-contracts@0.0.2`; `patches/ledger-node-hid-1.0.1.patch` unchanged)
 
 ```diff
++  '@synfutures/v3-contracts@0.0.2':
++    resolution: {integrity: sha512-bTaYIvi1ffcdziEV93tUGfjDfnF82PEiYmLgcQOX9v3Ih7BZ+J6JgjA6SMhnNnmYbwVEFfUuBeRhhgkhsTfPDw==, tarball: https://npm.pkg.github.com/download/@synfutures/v3-contracts/0.0.2/c5726dede46ed68e8468a01206bda2c5617c0090}
+...
 -  usb@2.18.0:
 -    resolution: {integrity: sha512-klAJPUTaSxRvTgrIh7om6UTrgRxdzioD+rJc/MaoiN8+OGdqRzai39tR00asnoCesPNikItWB9zBZoo0pJsWaA==}
 +  usb@2.19.2:
 +    resolution: {integrity: sha512-uBrNQO5H1LLlMOpt37lzj77GdIxOLM841CLHdmqteWDNQ9jv86kE/sFmNRcr3kH92wILuu0OSTPx0WUjwig8dQ==}
 ```
+
+_(GitHub Packages serves tarballs at `/download/@scope/pkg/<version>/<sha>` rather than npm's default `/@scope/pkg/-/pkg-ver.tgz`; recording the explicit `tarball:` URL emitted by `pnpm install` fixes cold-cache CI `HTTP 404` failures on `pnpm install --frozen-lockfile`.)_
 
 ### `packages/viem-ledger/scripts/verify-consumer.cjs`
 
