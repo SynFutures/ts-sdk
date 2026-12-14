@@ -2,6 +2,12 @@
 
 Version 1.0.0 continues `@derivation-tech/viem-ledger@1.0.0` in the SynFutures namespace. The entries below document that original package. Earlier `@synfutures/viem-ledger` releases through 0.0.4 have a separate history.
 
+## 1.0.2
+
+### Patch Changes
+
+- 21d8553: Bundle usb@2.19.2 inside `@ledgerhq/device-transport-kit-node-hid` (includes the node-usb#962 hotplug callback cleanup fix) and assert bundled `usb` parity in consumer verification.
+
 ## 1.0.1
 
 ### Patch Changes
