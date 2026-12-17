@@ -4,6 +4,14 @@ const { isAbsolute, join, relative, resolve, sep } = require('node:path');
 const { trustedRegistry } = require('./configure-registry.cjs');
 const workspace = resolve(__dirname, '..');
 
+const allowedPackages = new Set([
+    '@synfutures/perpv3-ts',
+    '@synfutures/airdrop',
+    '@synfutures/governance-sdk',
+    '@synfutures/oyster-governance',
+    '@synfutures/oyster-governance-data-source',
+]);
+const managedDirs = ['perpv3-ts', 'airdrop', 'governance-sdk', 'oyster-governance', 'oyster-governance-data-source'];
 const versionPattern =
     /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/;
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -62,7 +70,7 @@ async function checkAccess(env) {
         failures.push(error.message);
     }
     const supportsCollaborators = !isGitHubPackages;
-    for (const dir of ['viem-kit', 'viem-ledger']) {
+    for (const dir of managedDirs) {
         const { name, version } = readJson(join(workspace, 'packages', dir, 'package.json'));
         if (name !== '@synfutures/' + dir || typeof version !== 'string' || !versionPattern.test(version))
             throw Error('Invalid release manifest for ' + dir);
@@ -124,8 +132,8 @@ async function checkAccess(env) {
 }
 
 function checkManifest(manifest, registry) {
-    if (typeof manifest.name !== 'string' || !manifest.name.startsWith('@synfutures/'))
-        throw Error('Release package must use the @synfutures scope');
+    if (typeof manifest.name !== 'string' || !allowedPackages.has(manifest.name))
+        throw Error('Release package must be allowlisted for SynFutures/ts-sdk: ' + String(manifest.name));
     for (const key of ['registry', '@synfutures:registry']) {
         const explicit = manifest.publishConfig?.[key];
         if (explicit !== undefined && trustedRegistry({ NPM_REGISTRY_URL: explicit }).href !== registry.href)
@@ -233,6 +241,7 @@ function checkPackedPlan(directory, registry) {
         // Tag-only releases have a package name and version but no tarball.
         if (item.kind === 'tag-only') continue;
         if (item.kind !== 'publish') throw Error('Unexpected Changesets release entry');
+        if (!allowedPackages.has(item.name)) throw Error('Unexpected release artifact identity');
         const archive = artifactFile(directory, item.tarball?.path);
         const tar = spawnSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8' });
         if (tar.status !== 0) throw Error('Cannot inspect release tarball');
@@ -268,4 +277,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { artifactDirectory, checkAccess, checkPackedPlan, checkPublishRouting };
+module.exports = { allowedPackages, artifactDirectory, checkAccess, checkPackedPlan, checkPublishRouting, managedDirs };

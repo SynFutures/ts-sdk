@@ -14,18 +14,7 @@ entry that matches your deployment in the [major-version migration guide](docs/g
 Run `pnpm run verify:governance` for the package tests and `pnpm run test:governance-consumers`
 to install and audit each packed package in a separate empty project.
 
-The workspace also maintains [@synfutures/viem-kit](packages/viem-kit/README.md) and
-its optional Ledger adapter, [@synfutures/viem-ledger](packages/viem-ledger/README.md).
-Run `pnpm run verify:viem` to build both packages
-and check their types, unit tests and packed consumers. Run the kit's local
-chain tests with `pnpm -C packages/viem-kit run test:anvil`.
-
-Ledger’s build stages the patched HID transport, native prebuilds and third-party
-notices in `packages/viem-ledger/.publish`. Use `pnpm -C packages/viem-ledger pack`
-to produce the release archive. The package tests exercise signing with a
-scripted device and load the native transport without a connected Ledger.
-The [original package development guide](https://github.com/SynFutures/ts-sdk/blob/a169a792aaa4654a381e1b834737fc5d2aa00442/docs/development.md)
-is preserved at the source release commit.
+The foundational viem packages (`@synfutures/viem-kit` and `@synfutures/viem-ledger`) have been extracted to [`SynFutures/ts-core`](https://github.com/SynFutures/ts-core).
 
 ## Development
 
@@ -47,8 +36,8 @@ consumer. Devnet tests are separate and run on a local Anvil snapshot.
 See [development and validation](packages/perpv3-ts/docs/development.md) for
 individual commands, snapshot handling and test boundaries.
 
-PerpV3 builds against the local viem-kit workspace package. Its packed dependency is pinned to the exact stable version, currently `1.0.0`.
-The packed consumer installs both the PerpV3 and kit tarballs into an empty project.
+PerpV3 depends on an exact published version of `@synfutures/viem-kit` (currently `1.0.0`, maintained in [`SynFutures/ts-core`](https://github.com/SynFutures/ts-core)).
+The packed consumer installs both the PerpV3 and kit tarballs into an empty project (or a candidate tarball via `VIEM_KIT_TARBALL`).
 
 ## Documentation
 
@@ -74,8 +63,6 @@ applying versions. The workspace has no fixed-version package group.
 lifecycle scripts disabled. `pnpm run release` publishes packages. Versioning and
 publishing are separate operations and require release authorization.
 Changesets 3 and `changesets/action@v2` share these commands.
-
-See the [viem package release cutover](docs/viem-release.md) for publishing ownership and verification.
 
 The PerpV3 `prepublishOnly` check requires an exact stable viem-kit version in the
 packed manifest and rejects a workspace override for that dependency.

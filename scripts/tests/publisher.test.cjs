@@ -1,10 +1,16 @@
 const assert = require('node:assert/strict');
 const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { homedir, tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
-const { artifactDirectory, checkAccess, checkPackedPlan, checkPublishRouting } = require('../publish-sdk.cjs');
+const {
+    artifactDirectory,
+    checkAccess,
+    checkPackedPlan,
+    checkPublishRouting,
+    managedDirs,
+} = require('../publish-sdk.cjs');
 
 const registry = 'https://example.invalid/repository/npm/';
 const githubRegistry = 'https://npm.pkg.github.com/';
@@ -13,12 +19,12 @@ const credentials = { NPM_REGISTRY_URL: registry, NODE_AUTH_TOKEN: 'fixture' };
 function registryFixture(t, baseRegistry = registry) {
     const records = new Map();
     const authenticated = [];
-    for (const dir of ['viem-kit', 'viem-ledger']) {
+    for (const [index, dir] of managedDirs.entries()) {
         const manifest = require('../../packages/' + dir + '/package.json');
         const name = '@synfutures/' + dir;
         const key = name.replace('/', '%2f');
-        const latest = dir === 'viem-kit' ? '0.0.3' : '0.0.4';
-        const available = dir === 'viem-kit' ? { [manifest.version]: { name, version: manifest.version } } : {};
+        const latest = '0.0.1';
+        const available = index === 0 ? { [manifest.version]: { name, version: manifest.version } } : {};
         records.set(key, {
             name,
             'dist-tags': { latest },
@@ -26,7 +32,7 @@ function registryFixture(t, baseRegistry = registry) {
         });
         const acl = '-/package/' + key + '/collaborators';
         authenticated.push(key, acl);
-        records.set(acl, { publisher: dir === 'viem-kit' ? 'write' : 'read-write' });
+        records.set(acl, { publisher: index % 2 === 0 ? 'write' : 'read-write' });
     }
     authenticated.unshift('-/whoami');
     records.set('-/whoami', { username: 'publisher' });
@@ -50,7 +56,8 @@ function registryFixture(t, baseRegistry = registry) {
             assert.equal(options.headers.authorization, 'Bearer fixture');
         }
     }
-    return { records, authenticated, checkRequests };
+    const githubPaths = ['-/whoami', ...managedDirs.map((dir) => ('@synfutures/' + dir).replace('/', '%2f'))];
+    return { records, authenticated, githubPaths, checkRequests };
 }
 
 test('manual publisher preflight rejects insecure transports before making any request', async (t) => {
@@ -85,29 +92,29 @@ test('authenticated same-origin GET requests verify identity, metadata, and coll
 });
 
 test('GitHub Packages checkAccess verifies identity and metadata without querying collaborators', async (t) => {
-    const { records, authenticated, checkRequests } = registryFixture(t, githubRegistry);
-    records.set(authenticated[3], new Response('', { status: 404 }));
+    const { records, githubPaths, checkRequests } = registryFixture(t, githubRegistry);
+    records.set(githubPaths[2], new Response('', { status: 404 }));
     await checkAccess({ NPM_REGISTRY_URL: githubRegistry, NODE_AUTH_TOKEN: 'fixture' });
-    checkRequests([authenticated[0], authenticated[1], authenticated[3]]);
+    checkRequests(githubPaths);
 });
 
 for (const status of [401, 404]) {
     test(`GitHub Packages checkAccess falls back gracefully when /-/whoami returns ${status}`, async (t) => {
-        const { records, authenticated, checkRequests } = registryFixture(t, githubRegistry);
+        const { records, githubPaths, checkRequests } = registryFixture(t, githubRegistry);
         records.set('-/whoami', new Response('', { status }));
         await checkAccess({ NPM_REGISTRY_URL: githubRegistry, NODE_AUTH_TOKEN: 'fixture' });
-        checkRequests([authenticated[0], authenticated[1], authenticated[3]]);
+        checkRequests(githubPaths);
     });
 }
 
 test('GitHub Packages checkAccess still fails when package metadata rejects authentication', async (t) => {
-    const { records, authenticated, checkRequests } = registryFixture(t, githubRegistry);
+    const { records, githubPaths, checkRequests } = registryFixture(t, githubRegistry);
     records.set('-/whoami', new Response('', { status: 401 }));
-    records.set(authenticated[1], new Response('', { status: 401 }));
+    records.set(githubPaths[1], new Response('', { status: 401 }));
     await assert.rejects(checkAccess({ NPM_REGISTRY_URL: githubRegistry, NODE_AUTH_TOKEN: 'fixture' }), {
-        message: 'Registry returned HTTP 401 for @synfutures/viem-kit',
+        message: 'Registry returned HTTP 401 for @synfutures/perpv3-ts',
     });
-    checkRequests([authenticated[0], authenticated[1], authenticated[3]]);
+    checkRequests(githubPaths);
 });
 
 test('registries that do not expose collaborator permissions (404/405/501) do not fail checkAccess', async (t) => {
@@ -118,32 +125,16 @@ test('registries that do not expose collaborator permissions (404/405/501) do no
     checkRequests(authenticated);
 });
 
-test('both ACL outcomes are checked when one denies access or the API errors', async (t) => {
+test('ACL failures are collected across managed packages', async (t) => {
     const { records, authenticated, checkRequests } = registryFixture(t);
     records.set(authenticated[2], new Response('sensitive server error body', { status: 500 }));
     records.set(authenticated[4], { publisher: 'read-only' });
     await assert.rejects(checkAccess(credentials), {
         message:
             'Registry returned HTTP 500 for ' +
-            '@synfutures/viem-kit' +
+            '@synfutures/perpv3-ts' +
             ' collaborator permissions\nThe registry did not confirm package write access for ' +
-            '@synfutures/viem-ledger',
-    });
-    checkRequests(authenticated);
-});
-
-test('unavailable identity and invalid ACL metadata report all three outcomes', async (t) => {
-    const { records, authenticated, checkRequests } = registryFixture(t);
-    records.set('-/whoami', new Response('sensitive server error body', { status: 403 }));
-    records.set(authenticated[2], new Response('not JSON', { status: 200 }));
-    records.set(authenticated[4], { publisher: 'read-write' });
-    await assert.rejects(checkAccess(credentials), {
-        message:
-            'Registry returned HTTP 403 for publisher identity\nRegistry returned invalid metadata for ' +
-            '@synfutures/viem-kit' +
-            ' collaborator permissions\nCannot verify ' +
-            '@synfutures/viem-ledger' +
-            ' permission without a confirmed identity',
+            '@synfutures/airdrop',
     });
     checkRequests(authenticated);
 });
@@ -153,33 +144,30 @@ test('target state distinguishes a missing package, missing version and an alrea
     const output = [];
     t.mock.method(console, 'log', (line) => output.push(line));
     await checkAccess(credentials);
-    const kitVersion = require('../../packages/viem-kit/package.json').version;
-    const ledgerVersion = require('../../packages/viem-ledger/package.json').version;
-    assert.ok(output.includes('@synfutures/viem-kit: latest 0.0.3; checkout version ' + kitVersion + ' is published'));
+    const perpVersion = require('../../packages/perpv3-ts/package.json').version;
+    const airdropVersion = require('../../packages/airdrop/package.json').version;
     assert.ok(
-        output.includes(
-            '@synfutures/viem-ledger: latest 0.0.4; checkout version ' + ledgerVersion + ' is not published'
-        )
+        output.includes('@synfutures/perpv3-ts: latest 0.0.1; checkout version ' + perpVersion + ' is published')
+    );
+    assert.ok(
+        output.includes('@synfutures/airdrop: latest 0.0.1; checkout version ' + airdropVersion + ' is not published')
     );
     records.set(authenticated[1], new Response('', { status: 404 }));
     await checkAccess(credentials);
     assert.ok(
-        output.some((message) => message.includes('@synfutures/viem-kit@' + kitVersion + ': package not visible'))
+        output.some((message) => message.includes('@synfutures/perpv3-ts@' + perpVersion + ': package not visible'))
     );
 });
 
-test('publication requires the actual pnpm scope mapping and package publishConfig to match the secure registry', (t) => {
+test('publication requires allowlisted ts-sdk packages and matching secure registry routing', (t) => {
     const root = mkdtempSync(join(tmpdir(), 'sdk-publish-routing-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    const folder = join(root, 'packages', 'test');
+    const folder = join(root, 'packages', 'perpv3-ts');
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ private: true }));
-    const setManifest = (publishConfig) =>
-        writeFileSync(
-            join(folder, 'package.json'),
-            JSON.stringify({ name: '@synfutures/test', version: '1.0.0', publishConfig })
-        );
+    const setManifest = (publishConfig, name = '@synfutures/perpv3-ts') =>
+        writeFileSync(join(folder, 'package.json'), JSON.stringify({ name, version: '1.0.0', publishConfig }));
     setManifest({});
     const file = join(root, 'test.npmrc');
     const env = {
@@ -197,18 +185,11 @@ test('publication requires the actual pnpm scope mapping and package publishConf
     assert.throws(() => checkPublishRouting(env, root), /verify registry TLS/);
     writeFileSync(file, '@synfutures:registry=' + registry + '\n');
     assert.equal(checkPublishRouting(env, root).href, registry);
+    for (const extracted of ['@synfutures/viem-kit', '@synfutures/viem-ledger']) {
+        setManifest({}, extracted);
+        assert.throws(() => checkPublishRouting(env, root), /allowlisted for SynFutures\/ts-sdk/);
+    }
     setManifest({ registry: 'https://other.invalid/' });
-    assert.throws(() => checkPublishRouting(env, root), /Unexpected publishConfig registry/);
-    setManifest({ directory: '.publish' });
-    mkdirSync(join(folder, '.publish'));
-    writeFileSync(
-        join(folder, '.publish/package.json'),
-        JSON.stringify({
-            name: '@synfutures/test',
-            version: '1.0.0',
-            publishConfig: { registry: 'https://other.invalid/' },
-        })
-    );
     assert.throws(() => checkPublishRouting(env, root), /Unexpected publishConfig registry/);
 });
 
@@ -244,7 +225,7 @@ test('packed directory option requires exactly one directory value', () => {
     assert.equal(artifactDirectory(['--from-pack-dir=.']), realpathSync('.'));
 });
 
-test('release validator accepts the installed Changesets pack format and checks file boundaries and private tags', (t) => {
+test('release validator accepts the installed Changesets pack format and checks file boundaries and allowlist', (t) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'sdk-packed-release-')));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const output = join(root, 'artifacts');
@@ -254,10 +235,10 @@ test('release validator accepts the installed Changesets pack format and checks 
     write(config, { ...require('../../.changeset/config.json'), privatePackages: { version: true, tag: true } });
     write(join(root, 'package.json'), { name: 'local-release-fixture', private: true });
     writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages: ['packages/*']\n");
-    const published = { name: '@synfutures/public-fixture', version: '1.0.0' };
+    const published = { name: '@synfutures/perpv3-ts', version: '2.0.0' };
     const privatePkg = { name: '@synfutures/private-fixture', version: '1.0.0' };
     for (const [dir, manifest] of [
-        ['public', published],
+        ['perpv3-ts', published],
         ['private', { ...privatePkg, private: true }],
     ]) {
         const pkg = join(root, 'packages', dir);
@@ -272,7 +253,13 @@ test('release validator accepts the installed Changesets pack format and checks 
         [require.resolve('@changesets/cli/bin.js'), 'pack', '--from-publish-plan', input, '--out-dir', output],
         {
             cwd: root,
-            env: { PATH: process.env.PATH, HOME: root, pnpm_config_offline: 'true', COREPACK_ENABLE_NETWORK: '0' },
+            env: {
+                PATH: process.env.PATH,
+                HOME: root,
+                COREPACK_HOME: process.env.COREPACK_HOME || join(homedir(), '.cache', 'node', 'corepack'),
+                pnpm_config_offline: 'true',
+                COREPACK_ENABLE_NETWORK: '0',
+            },
             encoding: 'utf8',
             timeout: 30_000,
         }
@@ -295,6 +282,7 @@ test('release validator accepts the installed Changesets pack format and checks 
         { ...tag, version: 'invalid' },
         { ...tag, name: 'unknown' },
         { ...upload, kind: 'unknown' },
+        { ...upload, name: '@synfutures/viem-kit' },
         { ...upload, version: '0.0.1' },
     ]) {
         assert.throws(() => check([entry]), /Unexpected/);

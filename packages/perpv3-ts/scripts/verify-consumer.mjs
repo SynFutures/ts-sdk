@@ -2,7 +2,7 @@ import { installConsumer } from './install-consumer.mjs';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -26,15 +26,26 @@ function run(command, args, cwd = consumer) {
 }
 try {
     mkdirSync(consumer);
-    // Pack both workspace builds before installing their published dependency graph outside the checkout.
+    // Pack the candidate PerpV3 build and pair it with the exact installed (or explicitly supplied) viem-kit archive.
+    const kit = '@synfutures/viem-kit';
     const archivePath = join(temporary, 'perpv3.tgz');
-    const kitArchive = join(temporary, 'viem-kit.tgz');
+    let kitArchive = join(temporary, 'viem-kit.tgz');
     run('pnpm', ['pack', '--out', archivePath], packageDir);
-    run('pnpm', ['pack', '--out', kitArchive], join(packageDir, '../viem-kit'));
+    if (process.env.VIEM_KIT_TARBALL) {
+        kitArchive = resolve(process.env.VIEM_KIT_TARBALL);
+    } else {
+        let dir = dirname(createRequire(join(packageDir, 'package.json')).resolve(kit));
+        while (dir !== dirname(dir)) {
+            const pkgPath = join(dir, 'package.json');
+            if (existsSync(pkgPath) && JSON.parse(readFileSync(pkgPath, 'utf8')).name === kit) break;
+            dir = dirname(dir);
+        }
+        assert.equal(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name, kit);
+        run('pnpm', ['pack', '--out', kitArchive], dir);
+    }
     log(run('pnpm', ['exec', 'publint', archivePath, '--strict'], packageDir).trim());
     // The SDK uses exports-aware resolution (Node16/NodeNext/Bundler), not legacy node10.
     log(run('pnpm', ['exec', 'attw', archivePath, '--profile', 'node16'], packageDir).trim());
-    const kit = '@synfutures/viem-kit';
     const fixture = {
         private: true,
         type: 'module',

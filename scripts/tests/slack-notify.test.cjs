@@ -22,15 +22,15 @@ function captureNotifications(t) {
 
 test('sends one CI notification listing only the packages published by Changesets', async (t) => {
     const messages = captureNotifications(t);
-    const kit = { name: '@synfutures/viem-kit', version: '1.0.0' };
-    const ledger = { name: '@synfutures/viem-ledger', version: '1.0.0' };
+    const perp = { name: '@synfutures/perpv3-ts', version: '2.0.0' };
+    const gov = { name: '@synfutures/governance-sdk', version: '1.0.0' };
     await main({
         SLACK_WEBHOOK_URL: webhook,
-        PUBLISHED_PACKAGES: JSON.stringify([kit, ledger, kit]),
+        PUBLISHED_PACKAGES: JSON.stringify([perp, gov, perp]),
         SLACK_MESSAGE_SUFFIX: 'Release complete.',
     });
     assert.deepEqual(messages, [
-        [kit, ledger]
+        [perp, gov]
             .map((pkg) => '📦 *' + pkg.name + '@' + pkg.version + '* has just been published to npm.')
             .concat('Release complete.')
             .join('\n'),
@@ -46,12 +46,11 @@ test('skips absent webhooks and empty or malformed release outputs', async (t) =
     assert.deepEqual(messages, []);
 });
 
-test('a source package postpublish hook can report its own version', async (t) => {
+test('a source package invocation without PUBLISHED_PACKAGES reports its own version', async (t) => {
     const messages = captureNotifications(t);
-    for (const packageName of ['viem-kit', 'viem-ledger']) {
+    for (const packageName of ['perpv3-ts', 'governance-sdk']) {
         const dir = resolve(__dirname, '../../packages', packageName);
         const manifest = require(resolve(dir, 'package.json'));
-        assert.equal(manifest.scripts.postpublish, 'node ../../scripts/slack-notify.js');
         const cwd = t.mock.method(process, 'cwd', () => dir);
         try {
             await main({ SLACK_WEBHOOK_URL: webhook });
