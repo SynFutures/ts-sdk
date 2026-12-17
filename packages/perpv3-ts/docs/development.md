@@ -5,7 +5,7 @@ Run workspace commands from the repository root. The dependency lockfile and
 Run `nvm install && nvm use` before workspace commands; CI and release read the same Node version file.
 Published SDK runtime support remains Node.js 22 or later. CI executes the packed ESM/CJS
 consumer on Node 22 to check the lowest supported major version. Development and release
-tools use Node 24. The workspace builds against the local `@synfutures/viem-kit`. Its explicit workspace version packs as the exact stable dependency `1.0.0`.
+tools use Node 24. PerpV3 depends on the exact published `@synfutures/viem-kit` release (`1.0.0`, maintained in `SynFutures/ts-core`).
 
 | Command                                                | Scope and effects                                               |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -95,11 +95,10 @@ preserve fixed regression inputs and expectations without selecting a live chain
 
 ## Published package checks
 
-`verify:consumer` packs the local builds of PerpV3 and `@synfutures/viem-kit` with
+`verify:consumer` packs the local build of PerpV3 and pairs it with the exact installed `@synfutures/viem-kit` archive (or an explicit tarball via `VIEM_KIT_TARBALL`) with
 lifecycle hooks disabled. It installs both tarballs into an empty npm project,
 checks PerpV3's exact dependency against the installed kit version, and verifies
-that the consumer and PerpV3 resolve the same kit instance. This works before the
-candidate kit reaches the registry. Build both packages first with `pnpm run build`.
+that the consumer and PerpV3 resolve the same kit instance. Build PerpV3 first with `pnpm run build`.
 The verifier runs strict `publint` and `attw --profile node16`, then
 compiles and executes ESM/CJS consumers, checks all public entries and shared class/logger
 identity, and bundles a browser consumer using a direct esbuild dependency.
@@ -164,7 +163,7 @@ Review major upgrades against these current compatibility constraints:
 - Jest uses SWC for transformation. The separate TypeScript checks validate source, tests, tools and consumers.
 - Development stays on Node 24 LTS. Published SDK compatibility and `@types/node`
   stay on Node 22; a newer development runtime must not silently expand the SDK's APIs.
-- To upgrade viem-kit, update the stable workspace dependency in the PerpV3 manifest, refresh
+- To upgrade viem-kit, update the exact published version in the PerpV3 manifest, refresh
   the lockfile, and run the packed-consumer checks on Node 22 and 24.
 
 Use small commits for configuration migration, dependency updates and mechanical

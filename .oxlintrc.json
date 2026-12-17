@@ -131,12 +131,7 @@
             "plugins": ["typescript"]
         },
         {
-            "files": [
-                "packages/perpv3-ts/src/**/*.ts",
-                "packages/perpv3-ts/examples/**/*.ts",
-                "packages/viem-kit/src/**/*.ts",
-                "packages/viem-ledger/src/**/*.ts"
-            ],
+            "files": ["packages/perpv3-ts/src/**/*.ts", "packages/perpv3-ts/examples/**/*.ts"],
             "rules": {
                 "typescript/no-floating-promises": "error",
                 "typescript/no-misused-promises": "error"
@@ -151,12 +146,7 @@
             }
         },
         {
-            "files": [
-                "packages/perpv3-ts/src/tests/**/*.ts",
-                "packages/perpv3-ts/typecheck/**/*.ts",
-                "packages/viem-kit/tests/typecheck/**/*.ts",
-                "packages/viem-kit/tests/consumer-node-next/*.{cts,mts}"
-            ],
+            "files": ["packages/perpv3-ts/src/tests/**/*.ts", "packages/perpv3-ts/typecheck/**/*.ts"],
             "rules": {
                 "no-unused-vars": "off"
             },
