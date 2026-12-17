@@ -19,6 +19,7 @@ const env = {
     PATH: process.env.PATH,
     TMPDIR: temporary,
     pnpm_config_userconfig: '/dev/null',
+    PNPM_CONFIG_NPMRC_AUTH_FILE: '/dev/null',
     pnpm_config_ignore_scripts: 'true',
 };
 function run(command, args, cwd = consumer) {
@@ -33,6 +34,7 @@ try {
     run('pnpm', ['pack', '--out', archivePath], packageDir);
     if (process.env.VIEM_KIT_TARBALL) {
         kitArchive = resolve(process.env.VIEM_KIT_TARBALL);
+        assert(existsSync(kitArchive), `VIEM_KIT_TARBALL not found: ${kitArchive}`);
     } else {
         let dir = dirname(createRequire(join(packageDir, 'package.json')).resolve(kit));
         while (dir !== dirname(dir)) {

@@ -17,7 +17,7 @@
         "release": "node scripts/publish-sdk.cjs",
         "release:dry": "changeset status",
         "format:check": "prettier --check .",
-        "release:version": "changeset version && pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile",
+        "release:version": "changeset version && pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile --offline",
         "test:release": "node --test scripts/tests/*.test.cjs",
         "build:governance": "pnpm --filter @synfutures/airdrop --filter \"@synfutures/*governance*\" run build",
         "verify:governance": "pnpm run build:governance && pnpm --filter @synfutures/airdrop --filter \"@synfutures/*governance*\" run test",

@@ -81,6 +81,8 @@ jobs:
               run: pnpm install --frozen-lockfile --ignore-scripts
             - name: Build Packages
               run: pnpm run build
+            - name: Verify Built Consumer Artifact
+              run: node packages/perpv3-ts/scripts/verify-consumer.mjs
             - name: Create Release Pull Request or Publish to npm
               id: changesets
               uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2
