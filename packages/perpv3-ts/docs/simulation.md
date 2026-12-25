@@ -31,6 +31,15 @@ Input and snapshot validation reports invalid parameters or simulation failures.
 A successful simulation does not establish current allowance, wallet balance or
 execution success after state changes.
 
+## Margin withdrawals
+
+`AdjustParam.net` and `TradeParam.amount` carry the signed request for the transaction.
+When a position stays open, the projected withdrawal is capped by `amm.involvedFund`
+and rounded down to whole quote-token units. For a request of 10 USDC with 3 USDC
+available, the request stays at −10 USDC and the projected position loses 3 USDC.
+Use `postPosition` to calculate leverage. For consecutive margin adjustments,
+pass both `postPosition` and `updatedAmm` into the next snapshot.
+
 ## From simulation to execution
 
 Use the encoders from `/utils` to pack simulation parameters, then the typed

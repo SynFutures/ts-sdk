@@ -63,7 +63,7 @@ export async function demoTradeByMargin(context: DemoContext): Promise<void> {
     const [tradeParam, simulation] = tradeInput.simulate(snapshot, quotationWithSize, perpClient.userSetting);
 
     console.log(`📈 Executing trade by margin (limit tick: ${formatTick(tradeParam.limitTick)})...`);
-    console.log(`ℹ️ Post-trade margin delta: ${formatWad(tradeParam.amount)}`);
+    console.log(`ℹ️ Requested margin change: ${formatWad(tradeParam.amount)}`);
     console.log(`ℹ️ Post-trade leverage: ${formatWad(simulation.postPosition.leverage(snapshot.amm, markPrice))}`);
 
     assertTransactionSuccess(
@@ -127,7 +127,7 @@ export async function demoTradeByLeverage(context: DemoContext): Promise<void> {
     }
 
     console.log(`📈 Executing trade by leverage (limit tick: ${formatTick(tradeParam.limitTick)})...`);
-    console.log(`ℹ️ Post-trade margin delta: ${formatWad(tradeParam.amount)}`);
+    console.log(`ℹ️ Requested margin change: ${formatWad(tradeParam.amount)}`);
     console.log(`ℹ️ Post-trade leverage: ${formatWad(simulation.postPosition.leverage(snapshot.amm, markPrice))}`);
 
     assertTransactionSuccess(
@@ -315,7 +315,7 @@ export async function demoAdjustLeverage(context: DemoContext): Promise<void> {
             wmul(marginNeeded, 10n ** BigInt(instrumentSetting.quoteDecimals))
         );
     } else {
-        console.log(`ℹ️ Withdrawing margin: ${marginFormatted}`);
+        console.log(`ℹ️ Requested withdrawal: ${marginFormatted}`);
     }
 
     const postPosition = simulation.postPosition;
@@ -326,9 +326,10 @@ export async function demoAdjustLeverage(context: DemoContext): Promise<void> {
 
     console.log(`📈 Adjusting leverage to ${formatWad(targetLeverage)}x...`);
     console.log(`ℹ️ New position margin: ${formatWad(postPosition.balance)}`);
-    console.log(`ℹ️ New leverage: ${formatWad(targetLeverage)}x`);
-    console.log(`ℹ️ Margin delta: ${formatWad(marginDelta)}`);
-    console.log(`ℹ️ Transfer in: ${marginDelta >= ZERO}`);
+    const projectedLeverage = postPosition.leverage(simulation.updatedAmm, markPrice);
+    const projectedDelta = simulation.updatedAmm.involvedFund - snapshot.amm.involvedFund;
+    console.log(`ℹ️ Projected leverage: ${formatWad(projectedLeverage)}x`);
+    console.log(`ℹ️ Projected margin change: ${formatWad(projectedDelta)}`);
     console.log(`ℹ️ Liquidation price: ${formatWad(newLiquidationPrice)}`);
 
     // Adjust leverage uses trade function with size=0
