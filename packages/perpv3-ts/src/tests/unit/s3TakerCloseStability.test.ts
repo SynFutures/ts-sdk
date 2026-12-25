@@ -362,8 +362,9 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
 
     it.each([
         { decimals: 6, cash: 3n * WAD + 1n, paid: 3n * WAD },
-        { decimals: 8, cash: 20n * WAD, paid: 10n * WAD },
-        { decimals: 18, cash: 20n * WAD, paid: 10n * WAD + 1n },
+        { decimals: 6, cash: 20n * WAD, paid: 10n * WAD },
+        { decimals: 8, cash: 20n * WAD, paid: 10n * WAD + 10n ** 10n },
+        { decimals: 18, cash: 20n * WAD, paid: 10n * WAD + 10n ** 10n + 1n },
         { decimals: 6, cash: 0n, paid: 0n },
     ])(
         'debits only the Gate credit on a partial close ($decimals decimals, cash $cash)',
@@ -375,7 +376,8 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
             });
             const quote = buildQuotation(snapshot, 3n * WAD);
             const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 3n * WAD });
-            const request = -(10n * WAD + 1n);
+            // The same request pays a different amount at each precision.
+            const request = -(10n * WAD + 10n ** 10n + 1n);
             const [param, result] = new TradeInput(TRADER, 3n * WAD, Side.LONG, request).simulate(
                 snapshot,
                 quote,
@@ -389,6 +391,27 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
             expect(snapshot.amm.involvedFund).toBe(cash);
         }
     );
+
+    it('applies the position withdrawal limit before the market cash cap on a partial close', () => {
+        const snapshot = buildSnapshot({
+            position: new Position(5n * WAD, -6n * WAD, 6n * WAD, 0n, 0n),
+            tradingFeeRatio: 0,
+            protocolFeeRatio: 0,
+            ammOverrides: { involvedFund: WAD },
+        });
+        const quote = buildQuotation(snapshot, 3n * WAD);
+        const input = new TradeInput(TRADER, 3n * WAD, Side.LONG, -5n * WAD);
+        const settings = { deadlineSeconds: 600, slippageBps: 0, leverageWad: 3n * WAD };
+        expect(() => input.simulate(snapshot, quote, new UserSetting({ ...settings, strictMode: true }))).toThrow(
+            'Withdrawal amount exceeds maximum withdrawable margin'
+        );
+
+        const [param, result] = input.simulate(snapshot, quote, new UserSetting(settings));
+        // Of the requested 5, IMR reserves 0.3 for the remaining 3 units. Gate can only credit 1.
+        expect(param.amount).toBe(-(47n * WAD) / 10n);
+        expect(result.marginAdjusted).toBe(true);
+        expect(result.postPosition.balance).toBe(4n * WAD);
+    });
 
     it('pulls rounded MMR shortfall on underwater partial close in reduceOnly mode and allows closing after IMR raise', () => {
         // Remaining size = 6 WAD, MMR = 5% => mmrRequirement = 0.30 WAD.
