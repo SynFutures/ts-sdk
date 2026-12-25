@@ -5,13 +5,7 @@ import { WAD_DECIMALS, ZERO } from '@synfutures/perpv3-ts/constants';
 import { CURRENT_INSTRUMENT_ABI } from '@synfutures/perpv3-ts/abis';
 import { AdjustInput, TradeInput, QuotationWithSize } from '@synfutures/perpv3-ts/actions';
 import { Side, UserSetting } from '@synfutures/perpv3-ts/types';
-import {
-    encodeAdjustParam,
-    encodeTradeParam,
-    formatTick,
-    formatTokenAmount,
-    formatWad,
-} from '@synfutures/perpv3-ts/utils';
+import { encodeAdjustParam, encodeTradeParam, formatTick, formatWad } from '@synfutures/perpv3-ts/utils';
 import type { DemoContext } from './framework/types';
 import { registerDemo } from './framework/registry';
 import { DefaultUserSetting, ensureMarginAndAllowance } from './utils';
@@ -41,7 +35,7 @@ export async function demoTradeByMargin(context: DemoContext): Promise<void> {
     console.log(`ℹ️ Base quantity: ${formatWad(baseQuantity)}`);
 
     const marginNeeded = wmul(marginAmountInWad, 10n ** BigInt(instrumentSetting.quoteDecimals));
-    const marginFormatted = await formatTokenAmount(marginAmountInWad, instrumentSetting.quoteAddress, undefined, 6);
+    const marginFormatted = formatWad(marginAmountInWad);
     console.log(`ℹ️ Margin amount: ${marginFormatted}`);
 
     await ensureMarginAndAllowance(snapshot, publicClient, walletClient, kit, marginNeeded);
@@ -121,7 +115,7 @@ export async function demoTradeByLeverage(context: DemoContext): Promise<void> {
 
     if (tradeParam.amount > ZERO) {
         const marginNeeded = wmul(tradeParam.amount, 10n ** BigInt(instrumentSetting.quoteDecimals));
-        const marginFormatted = await formatTokenAmount(marginNeeded, instrumentSetting.quoteAddress, undefined, 6);
+        const marginFormatted = formatWad(tradeParam.amount, WAD_DECIMALS);
         console.log(`ℹ️ Required margin: ${marginFormatted}`);
         await ensureMarginAndAllowance(snapshot, publicClient, walletClient, kit, marginNeeded);
     }
@@ -225,7 +219,7 @@ export async function demoAdjustMargin(context: DemoContext): Promise<void> {
     // Add margin (transfer in)
     const marginAmountInWad = parseUnits('50', WAD_DECIMALS);
     const marginNeeded = wmul(marginAmountInWad, 10n ** BigInt(instrumentSetting.quoteDecimals));
-    const marginFormatted = await formatTokenAmount(marginAmountInWad, instrumentSetting.quoteAddress, undefined, 6);
+    const marginFormatted = formatWad(marginAmountInWad);
     console.log(`ℹ️ Adding margin: ${marginFormatted}`);
 
     await ensureMarginAndAllowance(snapshot, publicClient, walletClient, kit, marginNeeded);
@@ -303,7 +297,7 @@ export async function demoAdjustLeverage(context: DemoContext): Promise<void> {
 
     const marginDelta = adjustParam.net;
     const marginNeeded = abs(marginDelta);
-    const marginFormatted = await formatTokenAmount(marginNeeded, instrumentSetting.quoteAddress, undefined, 6);
+    const marginFormatted = formatWad(marginNeeded, WAD_DECIMALS);
 
     if (marginDelta > ZERO) {
         console.log(`ℹ️ Adding margin: ${marginFormatted}`);
@@ -314,22 +308,22 @@ export async function demoAdjustLeverage(context: DemoContext): Promise<void> {
             kit,
             wmul(marginNeeded, 10n ** BigInt(instrumentSetting.quoteDecimals))
         );
-    } else {
+    } else if (marginDelta < ZERO) {
         console.log(`ℹ️ Requested withdrawal: ${marginFormatted}`);
     }
 
     const postPosition = simulation.postPosition;
+    const projectedLeverage = postPosition.leverage(simulation.updatedAmm, markPrice);
+    const projectedDelta = simulation.updatedAmm.involvedFund - snapshot.amm.involvedFund;
     const newLiquidationPrice = postPosition.liquidationPrice(
         simulation.updatedAmm,
         instrumentSetting.maintenanceMarginRatio
     );
 
     console.log(`📈 Adjusting leverage to ${formatWad(targetLeverage)}x...`);
-    console.log(`ℹ️ New position margin: ${formatWad(postPosition.balance)}`);
-    const projectedLeverage = postPosition.leverage(simulation.updatedAmm, markPrice);
-    const projectedDelta = simulation.updatedAmm.involvedFund - snapshot.amm.involvedFund;
+    console.log(`ℹ️ Projected position margin: ${formatWad(postPosition.balance)}`);
     console.log(`ℹ️ Projected leverage: ${formatWad(projectedLeverage)}x`);
-    console.log(`ℹ️ Projected margin change: ${formatWad(projectedDelta)}`);
+    console.log(`ℹ️ Projected margin transfer: ${formatWad(projectedDelta, WAD_DECIMALS)}`);
     console.log(`ℹ️ Liquidation price: ${formatWad(newLiquidationPrice)}`);
 
     // Adjust leverage uses trade function with size=0
@@ -343,7 +337,7 @@ export async function demoAdjustLeverage(context: DemoContext): Promise<void> {
         })
     );
 
-    console.log(`✅ Leverage adjusted successfully!`);
+    console.log(`✅ Margin adjustment transaction confirmed!`);
 }
 
 // Register all trade demos

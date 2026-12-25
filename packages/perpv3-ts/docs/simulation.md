@@ -33,12 +33,18 @@ execution success after state changes.
 
 ## Margin withdrawals
 
-`AdjustParam.net` and `TradeParam.amount` carry the signed request for the transaction.
+This preview assumes `Oyster.adjust` debits the amount credited to Gate. Earlier
+deployments can debit more than Gate receives. Confirm the contract behavior for
+each market before adopting the preview. The SDK does not detect it automatically.
+
+`AdjustParam.net` and `TradeParam.amount` carry the signed request after validation.
 When a position stays open, the projected withdrawal is capped by `amm.involvedFund`
 and rounded down to whole quote-token units. For a request of 10 USDC with 3 USDC
-available, the request stays at −10 USDC and the projected position loses 3 USDC.
+available, the request stays at −10 USDC and the projected margin falls by 3 USDC.
 Use `postPosition` to calculate leverage. For consecutive margin adjustments,
-pass both `postPosition` and `updatedAmm` into the next snapshot.
+pass both `postPosition` and `updatedAmm` into the next snapshot. The change in
+`involvedFund` gives the signed transfer for that adjustment, excluding funding
+and social loss.
 
 ## From simulation to execution
 
