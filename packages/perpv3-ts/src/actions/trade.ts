@@ -12,6 +12,7 @@ import {
     type PairSnapshot,
     type TradeParam,
 } from '../types';
+import { settledMarginDelta } from './margin';
 
 function contractTickToWad(tick: number): bigint {
     const sqrtPX96 = tickToSqrtX96(tick);
@@ -346,7 +347,9 @@ export class TradeInput {
                 marginAdjusted = true;
             }
 
-            postPosition = postPosition.withBalanceDelta(marginDelta);
+            // Keep the validated request in tradeParam.amount, even when Gate can only credit part of it.
+            const settled = settledMarginDelta(marginDelta, postSwapAmm.involvedFund, instrumentSetting.quoteDecimals);
+            postPosition = postPosition.withBalanceDelta(settled);
         }
 
         // Step 8: Full-close checks (Oyster.adjust PositionNotExist & LibAccount.updatePosition PositionBankrupt)
@@ -444,11 +447,12 @@ export interface TradeSimulation {
      */
     realized: bigint;
     /**
-     * Position state after the trade.
+     * Position state after the trade, including only the projected Gate credit for withdrawals.
      */
     postPosition: Position;
     /**
-     * Whether the margin was automatically adjusted from the requested amount.
+     * Whether the SDK adjusted the margin sent in TradeParam.amount.
+     * A partial payout affects postPosition without changing the request.
      * Set to true when:
      * - Explicit margin is rounded up to whole quote-token atoms (`LibAccount.pullMargin`)
      * - Withdrawal amount exceeds maximum withdrawable margin (adjusted to max withdrawable)
@@ -457,7 +461,6 @@ export interface TradeSimulation {
     marginAdjusted: boolean;
     /**
      * Base stability fee portion (in WAD) charged on this trade (`0n` when none applies).
-     * Note: `tradeParam.amount` is the final margin adjustment after all validations and auto-adjustments.
      */
     stabilityFee?: bigint;
 }

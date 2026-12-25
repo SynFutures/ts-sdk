@@ -383,6 +383,7 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
             );
 
             expect(param.amount).toBe(request);
+            expect(result.marginAdjusted).toBe(false);
             expect(result.postPosition.size).toBe(-3n * WAD);
             expect(result.postPosition.balance).toBe(30n * WAD - quote.quotation.fee - paid);
             expect(snapshot.amm.involvedFund).toBe(cash);
