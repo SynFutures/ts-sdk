@@ -555,7 +555,7 @@ describe('S3.3 AdjustInput PositionNotExist, updateAmmFundingIndex, and funding/
 
         const expectedFunding = wmulInt(updatedAmm.longFundingIndex, 2n * WAD); // negative
         expect(adjustSim.postPosition.balance).toBe(20n * WAD + expectedFunding - 2n * WAD + USDC_SCALER);
-        expect(adjustSim.updatedAmm).toEqual(updatedAmm);
+        expect(adjustSim.updatedAmm).toEqual({ ...updatedAmm, involvedFund: updatedAmm.involvedFund + USDC_SCALER });
         // Post-adjust metrics on adjustSim.updatedAmm must not double-accrue or reverse funding
         expect(adjustSim.postPosition.fundingFee(adjustSim.updatedAmm)).toBe(0n);
         expect(adjustSim.postPosition.socialLoss(adjustSim.updatedAmm)).toBe(0n);
