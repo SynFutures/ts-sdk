@@ -5,8 +5,10 @@ import {
     wdiv,
     wdivUp,
     wmul,
+    wmulDown,
     wmulUp,
     sqrtX96ToWad,
+    tickToWad,
     ratioToWad,
     mulDivNearest,
     wadToTick,
@@ -881,6 +883,40 @@ export class PairSnapshot {
             sqrtPX96,
             status: Status.TRADING,
         };
+    }
+
+    /** Apply Liquidity.add's price checks to the aligned range, including both endpoints. */
+    validateAddPrices(lowerTick: number, upperTick: number): void {
+        if (!this.isBase) return;
+
+        const initializing = this.amm.status === Status.DORMANT;
+        const mark = initializing ? this.getExpectedInitMarkPrice() : this.priceData.markPrice;
+        if (!initializing) {
+            // Only initialization derives fair from mark. An empty, initialized pool still has a fair price.
+            const fair = sqrtX96ToWad(this.amm.sqrtPX96);
+            if (mark <= ZERO || abs(fair - mark) > wmulDown(mark, ratioToWad(this.instrumentSetting.imr))) {
+                throw Errors.validation(
+                    'FairDeviation: fair price outside the mark price band',
+                    ErrorCode.INVALID_PARAM,
+                    {
+                        fair: fair.toString(),
+                        mark: mark.toString(),
+                        imr: this.instrumentSetting.imr,
+                    }
+                );
+            }
+        }
+        if (mark < tickToWad(lowerTick) || mark > tickToWad(upperTick)) {
+            throw Errors.validation(
+                'AddMarkOutOfRange: aligned range must include the mark price',
+                ErrorCode.INVALID_TICK,
+                {
+                    lowerTick,
+                    upperTick,
+                    mark: mark.toString(),
+                }
+            );
+        }
     }
 
     /**

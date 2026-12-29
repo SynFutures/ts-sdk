@@ -530,6 +530,54 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
     });
 });
 
+describe('Base LP price checks', () => {
+    const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 500, leverageWad: 4n * WAD });
+
+    it.each([
+        [-950, -1n],
+        [1000, 1n],
+    ] as const)('includes aligned tick %i but rejects one wei beyond it', (tick, direction) => {
+        const input = new AddInput(TRADER, 1000n * WAD, -949, 999);
+        const price = tickToWad(tick);
+        const at = (markPrice: bigint) => buildS4Snapshot({ ammTick: 3, markPrice }).with({ chainId: 8453 });
+        const [, { range }] = input.simulate(at(price), settings);
+        expect([range.tickLower, range.tickUpper]).toEqual([-950, 1000]);
+        const outside = at(price + direction);
+        expect(() => input.simulate(outside, settings)).toThrow('AddMarkOutOfRange');
+        expect(() => input.simulate(outside.with({ chainId: 143 }), settings)).not.toThrow();
+    });
+
+    it('checks the exact mark-relative deviation even after all liquidity was removed', () => {
+        const ammTick = wadToTick(9n * WAD);
+        const input = new AddInput(TRADER, 1000n * WAD, ammTick - 3000, ammTick + 3000);
+        const at = (markPrice: bigint) =>
+            buildS4Snapshot({
+                ammTick,
+                ammSqrtPX96: 3n * Q96,
+                markPrice,
+                ammOverrides: { liquidity: 0n, totalLiquidity: 0n },
+            }).with({ chainId: 8453 });
+        expect(() => input.simulate(at(10n * WAD), settings)).not.toThrow();
+        expect(() => input.simulate(at(10n * WAD + 1n), settings)).toThrow('FairDeviation');
+        expect(() => input.simulate(at(0n), settings)).toThrow('FairDeviation');
+        expect(() => input.simulate(at(10n * WAD + 1n).with({ chainId: 143 }), settings)).not.toThrow();
+    });
+
+    it.each([PERP_EXPIRY, 1_700_604_800])('uses the initial mark for a dormant pool with expiry %i', (expiry) => {
+        const pool = buildS4Snapshot({ expiry, status: Status.DORMANT, ammSqrtPX96: 0n, markPrice: 0n });
+        const snapshot = pool.with({
+            chainId: 8453,
+            priceData: {
+                ...pool.priceData,
+                spotPrice: expiry === PERP_EXPIRY ? WAD : 2n * WAD,
+                benchmarkPrice: expiry === PERP_EXPIRY ? 2n * WAD : WAD,
+            },
+        });
+        const [param] = new AddInput(TRADER, 1000n * WAD, -1000, 1000).simulate(snapshot, settings);
+        expect([param.tickDeltaLower, param.tickDeltaUpper]).toEqual([1000, 1000]);
+    });
+});
+
 describe('Base limit orders at full fill', () => {
     const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 10n * WAD });
 
