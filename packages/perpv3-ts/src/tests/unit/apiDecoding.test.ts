@@ -613,6 +613,14 @@ function pascalCase(value: unknown): unknown {
 }
 
 describe('PascalCase on-chain query decoding', () => {
+    test('identifies an older Base snapshot by Gate only when the chain is unknown', () => {
+        const raw = pascalCase(fixture.context) as { Setting: { Gate: string } };
+        raw.Setting.Gate = '0x208B443983D8BcC8578e9D86Db23FbA547071270';
+        const snapshot = buildOnChainContextFromQuery(raw, { accountRequested: false, quotationRequested: false });
+        expect(snapshot.isBase).toBe(true);
+        expect(snapshot.with({ chainId: 143 }).isBase).toBe(false);
+    });
+
     test('preserves valid zeros and snapshot values', () => {
         const snapshot = buildOnChainContextFromQuery(pascalCase(fixture.context), {
             accountRequested: true,
@@ -674,6 +682,8 @@ describe('PascalCase on-chain query decoding', () => {
             });
 
             expect(requestCount).toBe(2);
+            expect(snapshot?.chainId).toBe(8453);
+            expect(snapshot?.with({}).isBase).toBe(true);
             expect(BigInt(fixture.context.amm.sqrtPX96) > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
             expect(snapshot?.amm.sqrtPX96).toBe(BigInt(fixture.context.amm.sqrtPX96));
             expect(snapshot?.amm.liquidity).toBe(BigInt(fixture.context.amm.liquidity));

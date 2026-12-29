@@ -229,6 +229,7 @@ export async function fetchOnchainContext(
     const pearlNonces = pearls && new Map(pearls.map((pearl, i) => [ticks[i], pearl.nonce]));
     return createObservedSnapshot(
         {
+            chainId: config.chainId,
             setting,
             condition: ctx.condition,
             amm: ctx.amm,

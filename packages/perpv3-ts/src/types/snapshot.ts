@@ -71,6 +71,8 @@ export interface TradeStabilityEvaluation {
 }
 
 type SnapshotInput = Omit<OnchainContext, 'quoteState' | 'setting'> & {
+    /** Deployment used by order and liquidity previews. Older snapshots may only identify the Gate. */
+    chainId?: number;
     setting: SettingWithStability;
     quoteState: QuoteState | null;
     priceSource?: 'reported' | 'estimated';
@@ -116,6 +118,7 @@ export function createObservedSnapshot(input: SnapshotInput, pearlNonces?: Reado
 }
 
 export class PairSnapshot {
+    public readonly chainId?: number;
     public readonly instrumentAddress: Address;
     public readonly expiry: number;
     public readonly blockInfo: BlockInfo;
@@ -130,6 +133,7 @@ export class PairSnapshot {
     public readonly isPendingBlock: boolean;
 
     constructor(options: SnapshotInput) {
+        this.chainId = options.chainId;
         this.blockInfo = options.blockInfo;
         this.amm = options.amm;
         this.priceData = options.priceData;
@@ -150,6 +154,12 @@ export class PairSnapshot {
             options.spacing.range
         );
         this.quotation = options.quotation;
+    }
+
+    get isBase(): boolean {
+        return this.chainId === undefined
+            ? this.instrumentSetting.gateAddress.toLowerCase() === BASE_MAINNET_LEGACY_GATE
+            : this.chainId === 8453;
     }
 
     /** Returns the nonce at an aligned tick when it was observed alongside this portfolio. */
@@ -221,6 +231,7 @@ export class PairSnapshot {
         const quotation = 'quotation' in overrides ? overrides.quotation : this.quotation;
 
         return new PairSnapshot({
+            chainId: overrides.chainId ?? this.chainId,
             setting,
             condition,
             amm: overrides.amm ?? this.amm,

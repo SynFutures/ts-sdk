@@ -133,6 +133,7 @@ export class MarketModule extends BaseApiModule {
         }
 
         return buildOnChainContextFromQuery(rawData, {
+            chainId: params.chainId,
             accountRequested: !!params.userAddress && params.userAddress !== zeroAddress,
             quotationRequested: params.signedSize !== undefined,
         });

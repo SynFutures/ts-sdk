@@ -62,7 +62,11 @@ function optionalArray(value: unknown, label: string): unknown[] {
 
 export function buildOnChainContextFromQuery(
     value: unknown,
-    { accountRequested, quotationRequested }: { accountRequested: boolean; quotationRequested: boolean }
+    {
+        accountRequested,
+        quotationRequested,
+        chainId,
+    }: { accountRequested: boolean; quotationRequested: boolean; chainId?: number }
 ): PairSnapshot {
     const data = requireRecord(value, 'on-chain context');
     if (accountRequested && data.QuoteState == null)
@@ -71,6 +75,7 @@ export function buildOnChainContextFromQuery(
     if (quotationRequested && data.Quotation == null) throw new Error('Quotation missing from onchain context');
     const setting = normalizeSettingFromQuery(data.Setting);
     return new PairSnapshot({
+        chainId,
         setting,
         condition: requireEnumMember<Condition>(Condition, integer(data.Condition, 'Condition'), 'Condition'),
         amm: normalizeAmmFromQuery(data.Amm),
