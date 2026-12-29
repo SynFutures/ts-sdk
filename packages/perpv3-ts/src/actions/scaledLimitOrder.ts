@@ -1,5 +1,5 @@
 import type { Address } from 'viem';
-import { abs, max, ratioToWad, sqrtX96ToWad, tickToWad, wadToTick, wdiv, wdivUp, wmul, wmulInt, wmulUp } from '../math';
+import { abs, max, ratioToWad, sqrtX96ToWad, wadToTick, wdiv, wmul, wmulInt, wmulUp } from '../math';
 import { MAX_BATCH_ORDER_COUNT, MAX_UINT_128, MIN_BATCH_ORDER_COUNT, RATIO_BASE, WAD, ZERO } from '../constants';
 import {
     Errors,
@@ -26,17 +26,6 @@ export interface ScaledLimitOrderSimulateOptions {
      * to place batch orders while `placePaused` is enabled (still enforcing `isTradable()`).
      */
     isAuthorizedLiquidator?: boolean;
-}
-
-function roundUpMarginPull(amountWad: bigint, quoteDecimals: number): bigint {
-    if (amountWad <= ZERO) {
-        return ZERO;
-    }
-    if (quoteDecimals >= 18) {
-        return amountWad;
-    }
-    const scaler = 10n ** BigInt(18 - quoteDecimals);
-    return ((amountWad + scaler - 1n) / scaler) * scaler;
 }
 
 // ============================================================================
@@ -105,7 +94,7 @@ export class ScaledLimitOrderInput {
         const { instrumentSetting, amm, priceData } = snapshot;
 
         // Validate leverage
-        userSetting.validateLeverage(instrumentSetting.maxLeverage);
+        userSetting.validateLeverage(snapshot.maxOrderLeverage);
 
         // Instrument.batchPlace checks _onlyPlaceNotPaused(), onlyTradeable(expiry), and amm.status != DORMANT upfront
         const tradability = options?.isAuthorizedLiquidator
@@ -143,12 +132,19 @@ export class ScaledLimitOrderInput {
         };
 
         // Broker.calcBatchPlaceOrders computes and casts margins before Instrument can catch individual placement failures.
+        const imrWad = ratioToWad(instrumentSetting.imr);
         const levels = alignedTicks.map((tick, index) => {
             const ratio = ratios[index];
             const signedPortionSize = wmulInt(signedTotalSize, ratioToWad(ratio));
             const absPortionSize = abs(signedPortionSize);
-            const marginPrice = max(markPrice, tickToWad(tick));
-            const rawAmount = wdivUp(wmulUp(marginPrice, absPortionSize), userSetting.leverage);
+            // Batch calldata carries leverage, without the single-order mark price buffer.
+            const quote = new Order(0n, signedPortionSize, tick, 0);
+            const rawAmount = quote.marginForLeverage(
+                markPrice,
+                userSetting.leverage,
+                0,
+                snapshot.isBase ? instrumentSetting.imr : undefined
+            );
             if (rawAmount > MAX_UINT_128) {
                 throw Errors.simulation('Batch order margin exceeds uint128', ErrorCode.OVERFLOW, {
                     index,
@@ -156,11 +152,13 @@ export class ScaledLimitOrderInput {
                     amount: rawAmount.toString(),
                 });
             }
-            return { tick, ratio, signedPortionSize, absPortionSize, marginPrice, rawAmount };
+            const minAmount = snapshot.isBase
+                ? quote.marginForLeverage(markPrice, snapshot.maxOrderLeverage, 0, instrumentSetting.imr)
+                : wmulUp(max(quote.value, wmul(markPrice, absPortionSize)), imrWad);
+            return { tick, ratio, signedPortionSize, absPortionSize, minAmount, rawAmount };
         });
 
         const fairPrice = sqrtX96ToWad(amm.sqrtPX96);
-        const imrWad = ratioToWad(instrumentSetting.imr);
         const fairDeviationExceeded = wdiv(abs(fairPrice - markPrice), markPrice) > imrWad;
 
         // Observer._buildPortfolio reports the pearl's aggregate `taken` across all makers at the current nonce,
@@ -184,10 +182,7 @@ export class ScaledLimitOrderInput {
         const orders: (ScaledOrderDetail | null)[] = [];
         const failures: ScaledLimitOrderSimulation['failures'] = [];
 
-        for (const [
-            i,
-            { tick, ratio, signedPortionSize, absPortionSize, marginPrice, rawAmount },
-        ] of levels.entries()) {
+        for (const [i, { tick, ratio, signedPortionSize, absPortionSize, minAmount, rawAmount }] of levels.entries()) {
             if (absPortionSize === ZERO) {
                 failures.push({ index: i, tick, reason: 'Allocated order size rounds to zero' });
                 orders.push(null);
@@ -215,11 +210,9 @@ export class ScaledLimitOrderInput {
                 }
 
                 // 3. Quote-token atom rounding (Broker.sol:54)
-                const pulledAmount = roundUpMarginPull(rawAmount, instrumentSetting.quoteDecimals);
+                const pulledAmount = instrumentSetting.roundUpMarginPull(rawAmount);
 
                 // 4. IMR check (Broker.sol:58-60)
-                const orderValueForImr = wmul(marginPrice, absPortionSize);
-                const minAmount = wmulUp(orderValueForImr, imrWad);
                 if (pulledAmount < minAmount) {
                     throw Errors.validation(
                         'OrderImrUnsafe: order margin below minimum required for IMR',

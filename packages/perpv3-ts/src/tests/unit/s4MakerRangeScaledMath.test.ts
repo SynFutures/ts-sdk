@@ -588,6 +588,69 @@ describe('Base limit orders at full fill', () => {
 });
 
 describe('S4.2 ScaledLimitOrderInput Broker.sol sizing, no markPriceBuffer, sequential evolution & batchPlaceParam', () => {
+    it.each([
+        [Side.LONG, 1390n, [72440, 72435], [148174676n, 147475298n]],
+        [Side.SHORT, 1410n, [72450, 72455], [150425521n, 149725093n]],
+    ] as const)('matches the Base batch debits for side %s at mark %s', (side, spot, ticks, atoms) => {
+        const snapshot = buildS4Snapshot({ ammTick: 72445, markPrice: spot * WAD }).with({ chainId: 8453 });
+        const settings = new UserSetting({
+            deadlineSeconds: 600,
+            slippageBps: 0,
+            leverageWad: 10n * WAD,
+            markPriceBufferInBps: 500,
+        });
+        const input = new ScaledLimitOrderInput(TRADER, side, 2n * WAD, { ticks }, BatchOrderSizeDistribution.FLAT);
+        const result = input.simulate(snapshot, settings);
+        expect(result.failures).toEqual([]);
+        const balances = atoms.map((quantity) => quantity * USDC_SCALER);
+        expect(result.orders.map((leg) => leg?.param.amount)).toEqual(balances);
+        expect(result.orders.map((leg) => leg?.simulation.order.balance)).toEqual(balances);
+        expect(result.batchPlaceParam.ratios).toEqual([5000, 5000]);
+        expect(result.batchPlaceParam.leverage).toBe(10n * WAD);
+    });
+
+    it('rounds each Base batch size and both notionals independently before applying the leverage', () => {
+        const snapshot = buildS4Snapshot({ ammTick: 72445, markPrice: 1390n * WAD, decimals: 18 }).with({
+            chainId: 8453,
+        });
+        const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 4n * WAD });
+        const ticks = [72440, 72435];
+        const input = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            2n * WAD + 1n,
+            { ticks },
+            BatchOrderSizeDistribution.FLAT
+        );
+        const result = input.simulate(snapshot, settings);
+        expect(result.failures).toEqual([]);
+        for (const [i, tick] of ticks.entries()) {
+            const size = WAD + 1n;
+            const entry = (tickToWad(tick) * size + WAD / 2n) / WAD;
+            const mark = 1390n * size;
+            expect(result.orders[i]?.param.size).toBe(size);
+            expect(result.orders[i]?.param.amount).toBe((mark + 3n) / 4n + (entry - mark));
+        }
+    });
+
+    it('charges the exact Base IMR at the upper leverage endpoint and rejects the next wei before placing any leg', () => {
+        const snapshot = buildS4Snapshot({ ammTick: 5, markPrice: WAD, imr: 333, mmr: 150, decimals: 18 }).with({
+            chainId: 8453,
+        });
+        const input = new ScaledLimitOrderInput(
+            TRADER,
+            Side.LONG,
+            20_000n * WAD,
+            { ticks: [-5, 0] },
+            BatchOrderSizeDistribution.FLAT
+        );
+        const run = (leverageWad: bigint) =>
+            input.simulate(snapshot, new UserSetting({ deadlineSeconds: 60, slippageBps: 0, leverageWad }));
+        const max = (10_000n * WAD + 332n) / 333n;
+        expect(run(max).orders.map((leg) => leg?.param.amount)).toEqual([333n * WAD, 333n * WAD]);
+        expect(() => run(max + 1n)).toThrow(expect.objectContaining({ code: ErrorCode.INVALID_LEVERAGE }));
+    });
+
     it('round-trips aligned display prices through InstrumentSetting and scaled order placement', () => {
         const snapshot = buildS4Snapshot({ ammTick: 0, orderSpacing: 1 });
         const { instrumentSetting } = snapshot;
