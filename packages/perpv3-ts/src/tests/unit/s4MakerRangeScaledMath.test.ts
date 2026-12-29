@@ -3,6 +3,7 @@ import { CURRENT_INSTRUMENT_ABI } from '../../abis';
 import { contractCallEncoder } from '../../frontend/calldata';
 import { encodeBatchPlaceParam } from '../../utils/encode';
 import { createObservedSnapshot } from '../../types/snapshot';
+import { PlaceInput } from '../../actions/order';
 import { AddInput, RemoveInput } from '../../actions/range';
 import { BatchOrderSizeDistribution, ScaledLimitOrderInput } from '../../actions/scaledLimitOrder';
 import { buildDepthLevels } from '../../utils/depth';
@@ -525,6 +526,63 @@ describe('S4.1 Range.toPosition, asymmetric Range.minMargin, AddInput & RemoveIn
                 code: ErrorCode.OVERFLOW,
                 message: expect.stringContaining('AddLiquidityExceedMax'),
             })
+        );
+    });
+});
+
+describe('Base limit orders at full fill', () => {
+    const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 10n * WAD });
+
+    // Prices and USDC atom debits from a one-ETH order on each side of tick 72445.
+    it.each([
+        [Side.LONG, 72440, 1390n, 148174675325479944440n, 148174676n],
+        [Side.SHORT, 72450, 1410n, 150425520202660331916n, 150425521n],
+        [Side.LONG, 72440, 1410n, 141n * WAD, 141000000n],
+        [Side.SHORT, 72450, 1390n, 140057447979733966809n, 140057448n],
+    ] as const)('funds side %s at tick %i and mark %s', (side, tick, mark, minimum, atoms) => {
+        const snapshot = buildS4Snapshot({ ammTick: 72445, markPrice: mark * WAD }).with({ chainId: 8453 });
+        const [param, sim] = new PlaceInput(TRADER, tick, WAD, side).simulate(snapshot, settings);
+        expect(param.amount).toBe(atoms * USDC_SCALER);
+        expect(sim.order.balance).toBe(param.amount);
+        // Broker.place checks the actual pull after rounding up to a whole quote unit.
+        expect(() => snapshot.validatePlaceParam({ ...param, amount: minimum - 1n })).not.toThrow();
+        expect(() => snapshot.validatePlaceParam({ ...param, amount: param.amount - USDC_SCALER })).toThrow(
+            expect.objectContaining({ code: ErrorCode.INVALID_AMOUNT })
+        );
+        const precise = buildS4Snapshot({ ammTick: 72445, markPrice: mark * WAD, decimals: 18 }).with({
+            chainId: 8453,
+        });
+        expect(new PlaceInput(TRADER, tick, WAD, side).simulate(precise, settings)[0].amount).toBe(minimum);
+        expect(() => precise.validatePlaceParam({ ...param, amount: minimum - 1n })).toThrow(/below minimum/);
+    });
+
+    it('buffers a bid after including its loss and leaves the other deployment unchanged', () => {
+        const state = buildS4Snapshot({ ammTick: 72445, markPrice: 1390n * WAD, decimals: 18 });
+        const buffered = new UserSetting({
+            deadlineSeconds: 600,
+            slippageBps: 0,
+            leverageWad: 4n * WAD,
+            markPriceBufferInBps: 100,
+        });
+        const bid = new PlaceInput(TRADER, 72440, WAD, Side.LONG);
+        const entry = 1399174675325479944440n;
+        const fullFill = (1390n * WAD) / 4n + (entry - 1390n * WAD);
+        expect(bid.simulate(state.with({ chainId: 8453 }), buffered)[0].amount).toBe((fullFill * 101n + 99n) / 100n);
+        expect(bid.simulate(state.with({ chainId: 143 }), buffered)[0].amount).toBe(((entry / 4n) * 101n + 99n) / 100n);
+    });
+
+    it('uses exact IMR at the rounded maximum leverage without changing the trade limit', () => {
+        const snapshot = buildS4Snapshot({ ammTick: 5, imr: 333, mmr: 150, decimals: 18, markPrice: WAD }).with({
+            chainId: 8453,
+        });
+        const max = (10_000n * WAD + 332n) / 333n;
+        const atLeverage = (leverageWad: bigint) =>
+            new UserSetting({ deadlineSeconds: 60, slippageBps: 0, leverageWad });
+        const bid = new PlaceInput(TRADER, 0, 10_000n * WAD, Side.LONG);
+        expect(snapshot.instrumentSetting.maxLeverage).toBe(max - 1n);
+        expect(bid.simulate(snapshot, atLeverage(max))[0].amount).toBe(333n * WAD);
+        expect(() => bid.simulate(snapshot, atLeverage(max + 1n))).toThrow(
+            expect.objectContaining({ code: ErrorCode.INVALID_LEVERAGE })
         );
     });
 });

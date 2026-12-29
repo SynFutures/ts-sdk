@@ -34,19 +34,14 @@ export class PlaceInput {
         const { instrumentSetting } = snapshot;
         const markPrice = snapshot.priceData.markPrice;
 
-        // Validate leverage (baseQuantity validation is done in constructor)
-        userSetting.validateLeverage(instrumentSetting.maxLeverage);
-
-        // Calculate required margin based on leverage
-        // Since leverage is validated to be <= maxLeverage, and maxLeverage = 10000 / IMR,
-        // the leverage-based margin will always satisfy IMR requirements
-        // Use markPriceBufferInBps to account for mark price changes (mark price changes every second by design)
+        userSetting.validateLeverage(snapshot.maxOrderLeverage);
         const signedSize = abs(this.baseQuantity) * BigInt(sideSign(this.side));
         const tempOrder = new Order(0n, signedSize, this.tick, 0);
         const requiredMargin = tempOrder.marginForLeverage(
             markPrice,
             userSetting.leverage,
-            userSetting.markPriceBufferInBps
+            userSetting.markPriceBufferInBps,
+            snapshot.isBase ? instrumentSetting.imr : undefined
         );
 
         // Convert to PlaceParam
@@ -54,7 +49,7 @@ export class PlaceInput {
             expiry: snapshot.expiry,
             tick: this.tick,
             size: signedSize,
-            amount: requiredMargin,
+            amount: snapshot.isBase ? instrumentSetting.roundUpMarginPull(requiredMargin) : requiredMargin,
             deadline: userSetting.getDeadline(snapshot.blockInfo.timestamp),
         };
 

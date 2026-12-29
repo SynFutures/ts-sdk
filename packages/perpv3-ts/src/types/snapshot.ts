@@ -162,6 +162,11 @@ export class PairSnapshot {
             : this.chainId === 8453;
     }
 
+    /** Base order placement accepts 1 / IMR rounded up by one WAD wei. */
+    get maxOrderLeverage(): bigint {
+        return this.isBase ? wdivUp(WAD, ratioToWad(this.instrumentSetting.imr)) : this.instrumentSetting.maxLeverage;
+    }
+
     /** Returns the nonce at an aligned tick when it was observed alongside this portfolio. */
     getPearlNonce(tick: number): number | undefined {
         const nonce = observedPearlNonces.get(this)?.get(tick);
@@ -340,15 +345,16 @@ export class PairSnapshot {
             });
         }
 
-        // Calculate minimum margin required using Order.marginForLeverage()
-        // maxLeverage = (WAD * RATIO_BASE) / IMR, so using maxLeverage gives us margin at IMR
-        // marginForLeverage uses max(targetPrice, markPrice) * abs(size) / leverage
-        // With maxLeverage, this equals max(targetPrice, markPrice) * abs(size) * IMR / (WAD * RATIO_BASE)
-        // which is equivalent to max(targetPrice, markPrice) * abs(size) * ratioToWad(IMR)
-        const minMarginRequired = order.marginForLeverage(markPrice, instrumentSetting.maxLeverage, 0);
-        if (placeParam.amount < minMarginRequired) {
+        const minMarginRequired = order.marginForLeverage(
+            markPrice,
+            this.maxOrderLeverage,
+            0,
+            this.isBase ? instrumentSetting.imr : undefined
+        );
+        const pulled = this.isBase ? instrumentSetting.roundUpMarginPull(placeParam.amount) : placeParam.amount;
+        if (pulled < minMarginRequired) {
             throw Errors.validation('Order margin below minimum required for IMR', ErrorCode.INVALID_AMOUNT, {
-                amount: placeParam.amount.toString(),
+                amount: pulled.toString(),
                 minMarginRequired: minMarginRequired.toString(),
             });
         }
