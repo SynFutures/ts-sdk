@@ -31,6 +31,27 @@ Input and snapshot validation reports invalid parameters or simulation failures.
 A successful simulation does not establish current allowance, wallet balance or
 execution success after state changes.
 
+## Base limit orders and liquidity
+
+Base snapshots assume the upgraded order and liquidity checks. RPC and HTTP
+queries carry the chain ID into the snapshot. When constructing a snapshot
+manually, pass `chainId: 8453` for Base. If omitted, the SDK recognizes the
+legacy Base Gate address. It does not detect the deployed implementation.
+
+`PlaceInput` takes the larger of the entry margin and the margin at the mark
+plus any loss from filling the entire order at its limit price. The same rule
+applies to the resting leg of a cross-limit order. `ScaledLimitOrderInput`
+splits the signed size first and rounds each deposit up to whole quote-token
+units at the token's native precision. Sum the successful legs for the estimated
+total. The batch transaction encodes leverage, so this estimate can change with
+the mark before execution. The single-order buffer does not apply to batches.
+
+`AddInput` requires the mark to lie inside the aligned range, including its
+endpoints (`AddMarkOutOfRange`). After initialization the distance between fair
+and mark must also be at most the mark times the initial margin ratio
+(`FairDeviation`), even if all liquidity was removed. The SDK leaves the selected
+range unchanged. These checks apply only to additions.
+
 ## Margin withdrawals
 
 This preview assumes `Oyster.adjust` debits the amount credited to Gate. Earlier
