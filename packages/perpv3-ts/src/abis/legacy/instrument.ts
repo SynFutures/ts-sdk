@@ -1854,6 +1854,26 @@ export const LEGACY_INSTRUMENT_ABI = [
         inputs: [],
     },
     {
+        name: 'AddMarkOutOfRange',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'InstrumentContractAccessDenied',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'InvalidOrderLeverage',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'OiCapExceeded',
+        type: 'error',
+        inputs: [],
+    },
+    {
         name: 'BadInitialMarginRatio',
         type: 'error',
         inputs: [],

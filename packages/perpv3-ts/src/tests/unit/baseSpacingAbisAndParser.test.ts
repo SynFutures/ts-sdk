@@ -78,7 +78,7 @@ function abiFingerprint(abi: Abi): string {
 }
 
 // Pin the published SDK (798c6c8) and normalized Base compiler artifacts (d8cb92db6).
-// Instrument includes events and errors from the compiled libraries and proxy.
+// Instrument also includes forwarded library and proxy errors and the new Base LP, order, access and OI errors.
 const abiBaselines = [
     {
         contract: 'Config',
@@ -107,10 +107,14 @@ const abiBaselines = [
         contract: 'Instrument',
         base: BASE_INSTRUMENT_ABI,
         legacy: LEGACY_INSTRUMENT_ABI,
-        baseFingerprint: 'c0b85256f62f61be3114f67a9fb53778f9889cd9377f95e31d7551d9df21c734',
+        baseFingerprint: '0dc2793a38c495dd329e2538efac0707a96220344068ba6e0171396e4f1120ed',
         legacy101Count: 124,
         legacy101Fingerprint: '34644a6b58c820bd0bbf7fbe69effbec93447e16ea3d1e1433592b5b8ab4d710',
         baseAdditions: [
+            'error AddMarkOutOfRange()',
+            'error InstrumentContractAccessDenied()',
+            'error InvalidOrderLeverage()',
+            'error OiCapExceeded()',
             'error BadInitialMarginRatio()',
             'error BadMaintenanceMarginRatio()',
             'error FairDeviation()',
@@ -400,6 +404,17 @@ describe('S1: Base spacing, WETH metadata, ABI parity, and signed UpdateFundingI
             'stabilityFeeRatioParam: 987654321'
         );
     });
+
+    test.each(['AddMarkOutOfRange', 'InstrumentContractAccessDenied', 'InvalidOrderLeverage', 'OiCapExceeded'])(
+        'decodes the forwarded Base Instrument error %s',
+        async (name) => {
+            const parser = createInstrumentParser({ chainId: 8453 });
+            const data = toFunctionSelector(`${name}()`);
+            const error = decodeContractError(data, parser.abi);
+            expect(error).toMatchObject({ name });
+            expect(await parser.parseError?.(error)).toBe(name);
+        }
+    );
 
     test('decodes and formats the Gate InvalidForwarderContext error', async () => {
         const parser = createGateParser();
