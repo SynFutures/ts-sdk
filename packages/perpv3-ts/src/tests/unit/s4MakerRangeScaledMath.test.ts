@@ -563,10 +563,21 @@ describe('Base LP price checks', () => {
         expect(range.liquidity).toBeGreaterThan(0n);
     });
 
-    it('rejects a narrow range beyond the old deviation limit without widening it', () => {
+    it('rejects a range excluding the mark without widening it', () => {
         const snapshot = buildS4Snapshot({ imr: 300, mmr: 200, markPrice: (95n * WAD) / 100n }).with({ chainId: 8453 });
         const narrow = new AddInput(TRADER, 1000n * WAD, -300, 300);
         expect(() => narrow.simulate(snapshot, settings)).toThrow('AddMarkOutOfRange');
+    });
+
+    it('allows a covered add with active liquidity but keeps the order and withdrawal price guards', () => {
+        const snapshot = buildS4Snapshot({ imr: 300, mmr: 200, markPrice: tickToWad(-500) }).with({ chainId: 8453 });
+        const input = new AddInput(TRADER, 1000n * WAD, -1000, 300);
+        const [, { range }] = input.simulate(snapshot, settings);
+        expect(range.sqrtEntryPX96).toBe(snapshot.amm.sqrtPX96);
+
+        const bid = new PlaceInput(TRADER, -500, 1000n * WAD, Side.LONG);
+        expect(() => bid.simulate(snapshot, settings)).toThrow('Fair price deviation too large');
+        expect(() => snapshot.validateNegativeAdjustFairDeviation()).toThrow('ForbidNegativeAdjust');
     });
 
     it('rejects a zero mark on an initialized pool even when spot is available', () => {
@@ -574,7 +585,10 @@ describe('Base LP price checks', () => {
         const snapshot = pool.with({ chainId: 8453, priceData: { ...pool.priceData, markPrice: 0n } });
         const input = new AddInput(TRADER, 1000n * WAD, -1000, 1000);
         expect(() => input.simulate(snapshot, settings)).toThrow(
-            expect.objectContaining({ code: ErrorCode.INVALID_TICK, message: expect.stringContaining('AddMarkOutOfRange') })
+            expect.objectContaining({
+                code: ErrorCode.INVALID_TICK,
+                message: expect.stringContaining('AddMarkOutOfRange'),
+            })
         );
     });
 
