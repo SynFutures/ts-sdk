@@ -225,6 +225,9 @@ describe('Base RPC context stability fee settings', () => {
             ],
         });
         expect(snapshot.instrumentSetting.stabilityFeeRatioParam).toBe(param);
+        expect(snapshot.chainId).toBe(CHAIN_ID);
+        expect(snapshot.with({}).isBase).toBe(true);
+        expect(snapshot.with({ chainId: 143, hasStabilityFee: true }).isBase).toBe(false);
         if (param !== 0n) expect(() => snapshot.validateTradeContext(quotation)).toThrow('TradeStabilityFeeLimit');
         expect(snapshot.validateTradeContext(quotation, undefined, { limitStabilityFeeRatio: 24 })).toBeUndefined();
         expect(snapshot.evaluateTradeStabilityFee(quotation, { limitStabilityFeeRatio: 24 })).toEqual({

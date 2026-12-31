@@ -7,6 +7,7 @@ import {
     wmul,
     wmulUp,
     sqrtX96ToWad,
+    tickToWad,
     ratioToWad,
     mulDivNearest,
     wadToTick,
@@ -71,6 +72,8 @@ export interface TradeStabilityEvaluation {
 }
 
 type SnapshotInput = Omit<OnchainContext, 'quoteState' | 'setting'> & {
+    /** Deployment used by order and liquidity previews. Older snapshots may only identify the Gate. */
+    chainId?: number;
     setting: SettingWithStability;
     quoteState: QuoteState | null;
     priceSource?: 'reported' | 'estimated';
@@ -116,6 +119,7 @@ export function createObservedSnapshot(input: SnapshotInput, pearlNonces?: Reado
 }
 
 export class PairSnapshot {
+    public readonly chainId?: number;
     public readonly instrumentAddress: Address;
     public readonly expiry: number;
     public readonly blockInfo: BlockInfo;
@@ -130,6 +134,7 @@ export class PairSnapshot {
     public readonly isPendingBlock: boolean;
 
     constructor(options: SnapshotInput) {
+        this.chainId = options.chainId;
         this.blockInfo = options.blockInfo;
         this.amm = options.amm;
         this.priceData = options.priceData;
@@ -150,6 +155,17 @@ export class PairSnapshot {
             options.spacing.range
         );
         this.quotation = options.quotation;
+    }
+
+    get isBase(): boolean {
+        return this.chainId === undefined
+            ? this.instrumentSetting.gateAddress.toLowerCase() === BASE_MAINNET_LEGACY_GATE
+            : this.chainId === 8453;
+    }
+
+    /** Base order placement accepts 1 / IMR rounded up by one WAD wei. */
+    get maxOrderLeverage(): bigint {
+        return this.isBase ? wdivUp(WAD, ratioToWad(this.instrumentSetting.imr)) : this.instrumentSetting.maxLeverage;
     }
 
     /** Returns the nonce at an aligned tick when it was observed alongside this portfolio. */
@@ -221,6 +237,7 @@ export class PairSnapshot {
         const quotation = 'quotation' in overrides ? overrides.quotation : this.quotation;
 
         return new PairSnapshot({
+            chainId: overrides.chainId ?? this.chainId,
             setting,
             condition,
             amm: overrides.amm ?? this.amm,
@@ -329,15 +346,16 @@ export class PairSnapshot {
             });
         }
 
-        // Calculate minimum margin required using Order.marginForLeverage()
-        // maxLeverage = (WAD * RATIO_BASE) / IMR, so using maxLeverage gives us margin at IMR
-        // marginForLeverage uses max(targetPrice, markPrice) * abs(size) / leverage
-        // With maxLeverage, this equals max(targetPrice, markPrice) * abs(size) * IMR / (WAD * RATIO_BASE)
-        // which is equivalent to max(targetPrice, markPrice) * abs(size) * ratioToWad(IMR)
-        const minMarginRequired = order.marginForLeverage(markPrice, instrumentSetting.maxLeverage, 0);
-        if (placeParam.amount < minMarginRequired) {
+        const minMarginRequired = order.marginForLeverage(
+            markPrice,
+            this.maxOrderLeverage,
+            0,
+            this.isBase ? instrumentSetting.imr : undefined
+        );
+        const pulled = this.isBase ? instrumentSetting.roundUpMarginPull(placeParam.amount) : placeParam.amount;
+        if (pulled < minMarginRequired) {
             throw Errors.validation('Order margin below minimum required for IMR', ErrorCode.INVALID_AMOUNT, {
-                amount: placeParam.amount.toString(),
+                amount: pulled.toString(),
                 minMarginRequired: minMarginRequired.toString(),
             });
         }
@@ -864,6 +882,24 @@ export class PairSnapshot {
             sqrtPX96,
             status: Status.TRADING,
         };
+    }
+
+    /** A range covering the positive mark can restore liquidity even when fair is far from mark. */
+    validateAddPrices(lowerTick: number, upperTick: number): void {
+        if (!this.isBase) return;
+
+        const mark = this.amm.status === Status.DORMANT ? this.getExpectedInitMarkPrice() : this.priceData.markPrice;
+        if (mark <= ZERO || mark < tickToWad(lowerTick) || mark > tickToWad(upperTick)) {
+            throw Errors.validation(
+                'AddMarkOutOfRange: aligned range must include the mark price',
+                ErrorCode.INVALID_TICK,
+                {
+                    lowerTick,
+                    upperTick,
+                    mark: mark.toString(),
+                }
+            );
+        }
     }
 
     /**

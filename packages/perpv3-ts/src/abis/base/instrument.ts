@@ -1,4 +1,4 @@
-// Compiled from Instrument.sol at v3-contracts d8cb92db6.
+// Compiled from Instrument.sol at v3-contracts d8cb92db6 with additional Base LP, order, access and OI errors.
 // Includes events and errors from LibEvent, Oyster, Liquidity, Broker, LibErc20, and InstrumentProxy.
 
 export const BASE_INSTRUMENT_ABI = [
@@ -19,6 +19,26 @@ export const BASE_INSTRUMENT_ABI = [
     },
     {
         name: 'BadAmmStatus',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'AddMarkOutOfRange',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'InstrumentContractAccessDenied',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'InvalidOrderLeverage',
+        type: 'error',
+        inputs: [],
+    },
+    {
+        name: 'OiCapExceeded',
         type: 'error',
         inputs: [],
     },

@@ -20,17 +20,6 @@ import {
     type RemoveParam,
 } from '../types';
 
-function roundUpMarginPull(amountWad: bigint, quoteDecimals: number): bigint {
-    if (amountWad <= ZERO) {
-        return ZERO;
-    }
-    if (quoteDecimals >= 18) {
-        return amountWad;
-    }
-    const scaler = 10n ** BigInt(18 - quoteDecimals);
-    return ((amountWad + scaler - 1n) / scaler) * scaler;
-}
-
 function realizePosition(amm: Amm, position: Position): Position {
     if (position.size === ZERO) {
         return new Position(
@@ -81,6 +70,7 @@ export class AddInput {
      * Simulate adding liquidity with full validation and parameter conversion, matching `Liquidity.add`:
      * - Advances AMM funding indices via `snapshot.updateAmmFundingIndex()` (or derives init AMM when `DORMANT`)
      * - Enforces `minTickDelta <= tickDeltaLower, tickDeltaUpper <= TICK_DELTA_MAX (16096)`
+     * - On Base, requires a positive mark within the aligned range, including both endpoints
      * - Enforces `RangeOccupied` and `RangeFull (30)`
      * - Rounds `marginAmount` up to whole quote-token atoms (`LibAccount.pullMargin`)
      * - Enforces `AddTrivial` (`liquidity >= instrumentSetting.minLiquidity(amm.sqrtPX96)`)
@@ -134,6 +124,7 @@ export class AddInput {
             );
         }
         const { tickDeltaLower, tickDeltaUpper } = resolved;
+        effectiveSnapshot.validateAddPrices(lowerTick, upperTick);
 
         // LibAccount.addRange: check RangeOccupied & RangeFull (30)
         const rangeKey = Range.packKey(lowerTick, upperTick);
@@ -156,8 +147,8 @@ export class AddInput {
             );
         }
 
-        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + uint96 encode bound + AddTrivial check
-        const roundedAmount = roundUpMarginPull(this.marginAmount, instrumentSetting.quoteDecimals);
+        // Liquidity.add: pullMargin atom rounding + uint96 encode bound + AddTrivial check
+        const roundedAmount = instrumentSetting.roundUpMarginPull(this.marginAmount);
         if (roundedAmount > MAX_UINT_96) {
             throw Errors.validation('Add margin amount exceeds uint96', ErrorCode.OVERFLOW, {
                 amount: roundedAmount.toString(),

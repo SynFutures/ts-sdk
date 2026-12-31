@@ -345,6 +345,18 @@ const instrumentErrorParsers: ErrorParserMap = {
     BatchPlaceInvalidRatios() {
         return 'BatchPlaceInvalidRatios';
     },
+    AddMarkOutOfRange() {
+        return 'AddMarkOutOfRange';
+    },
+    InstrumentContractAccessDenied() {
+        return 'InstrumentContractAccessDenied';
+    },
+    InvalidOrderLeverage() {
+        return 'InvalidOrderLeverage';
+    },
+    OiCapExceeded() {
+        return 'OiCapExceeded';
+    },
     FairDeviation() {
         return 'FairDeviation';
     },

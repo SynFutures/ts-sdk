@@ -3,6 +3,8 @@ import {
     asInt24,
     asUint24,
     max,
+    mulDivRoundingUp,
+    ratioToWad,
     shiftLeft,
     shiftRight,
     tickToDisplayWad,
@@ -62,44 +64,28 @@ export class Order<Nonce extends number | undefined = number> {
     }
 
     /**
-     * Calculate order margin required for a specified leverage.
-     * Uses max(targetPrice, markPrice) to deduce the base margin, then applies a buffer to the final margin.
-     *
-     * Formula: margin = max(targetPrice, markPrice) * abs(size) / leverage * (1 + marginBufferInBps/RATIO_BASE)
-     *
-     * Note: If leverage <= instrumentSetting.maxLeverage, then this margin will always satisfy IMR requirements
-     * (since maxLeverage = 10000 / IMR, ensuring 1/leverage >= IMR/10000).
-     *
-     * @param markPrice - Current mark price (in WAD format)
-     * @param leverage - Target leverage (in WAD format, e.g., 3 * WAD for 3x leverage)
-     *                   Note: The passed leverage should not exceed instrumentSetting.maxLeverage.
-     *                   Callers should validate leverage before calling this method.
-     * @param marginBufferInBps - Buffer for margin adjustment in basis points to account for price changes
-     *                           (e.g., 100 = 1%). Default: 0 (no buffer).
-     *                           Typically use userSetting.markPriceBufferInBps for limit orders.
-     * @returns Margin required for the specified leverage (in WAD format)
+     * Quote a WAD deposit before rounding to the quote token. Supply Base's IMR in bps
+     * for full-fill pricing. PlaceInput selects the pricing rule from the snapshot.
      */
-    marginForLeverage(markPrice: bigint, leverage: bigint, marginBufferInBps: number = 0): bigint {
-        const baseQuantity = abs(this.size);
-
-        // Use max(contractPrice, markPrice) to deduce the base margin, by design of oyster amm
-        const effectivePrice = max(this._contractPrice, markPrice);
-
-        // Calculate base margin: effectivePrice * baseQuantity / leverage
-        // Using wdivUp and wmulUp for conservative (rounding up) calculation
-        const baseMargin = wdivUp(wmulUp(effectivePrice, baseQuantity), leverage);
-
-        // Apply buffer to the final margin if specified
-        // e.g., marginBufferInBps=100 means 100/10000 = 1% = 0.01
-        if (marginBufferInBps > 0) {
-            // Use ceiling division to round up: (a * b + d - 1n) / d
-            return (
-                (baseMargin * (BigInt(RATIO_BASE) + BigInt(marginBufferInBps)) + BigInt(RATIO_BASE) - 1n) /
-                BigInt(RATIO_BASE)
-            );
+    marginForLeverage(markPrice: bigint, leverage: bigint, marginBufferInBps = 0, baseImrBps?: number): bigint {
+        const quantity = abs(this.size);
+        let margin: bigint;
+        if (baseImrBps === undefined) {
+            margin = wdivUp(wmulUp(max(this._contractPrice, markPrice), quantity), leverage);
+        } else {
+            // Match Oyster.orderMarginForLeverage by rounding both notionals before computing the entry loss.
+            const entry = this.value;
+            const marked = wmul(markPrice, quantity);
+            const loss = max(ZERO, this.size < ZERO ? marked - entry : entry - marked);
+            const imr = ratioToWad(baseImrBps);
+            // At ceil(1 / IMR), the exact IMR floor can exceed the leverage quote.
+            const required = (value: bigint) => max(wdivUp(value, leverage), wmulUp(value, imr));
+            margin = max(required(entry), required(marked) + loss);
         }
 
-        return baseMargin;
+        if (marginBufferInBps <= 0) return margin;
+        const scale = BigInt(RATIO_BASE);
+        return mulDivRoundingUp(margin, scale + BigInt(marginBufferInBps), scale);
     }
 
     /**

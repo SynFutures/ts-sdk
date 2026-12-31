@@ -360,6 +360,59 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
         expect(retargetLowLevParam.amount).toBe((6n * WAD) / 5n - 5n * WAD);
     });
 
+    it.each([
+        { decimals: 6, cash: 3n * WAD + 1n, paid: 3n * WAD },
+        { decimals: 6, cash: 20n * WAD, paid: 10n * WAD },
+        { decimals: 8, cash: 20n * WAD, paid: 10n * WAD + 10n ** 10n },
+        { decimals: 18, cash: 20n * WAD, paid: 10n * WAD + 10n ** 10n + 1n },
+        { decimals: 6, cash: 0n, paid: 0n },
+    ])(
+        'debits only the Gate credit on a partial close ($decimals decimals, cash $cash)',
+        ({ decimals, cash, paid }) => {
+            const snapshot = buildSnapshot({
+                decimals,
+                position: new Position(30n * WAD, -6n * WAD, 6n * WAD, 0n, 0n),
+                ammOverrides: { involvedFund: cash },
+            });
+            const quote = buildQuotation(snapshot, 3n * WAD);
+            const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 3n * WAD });
+            // The same request pays a different amount at each precision.
+            const request = -(10n * WAD + 10n ** 10n + 1n);
+            const [param, result] = new TradeInput(TRADER, 3n * WAD, Side.LONG, request).simulate(
+                snapshot,
+                quote,
+                settings
+            );
+
+            expect(param.amount).toBe(request);
+            expect(result.marginAdjusted).toBe(false);
+            expect(result.postPosition.size).toBe(-3n * WAD);
+            expect(result.postPosition.balance).toBe(30n * WAD - quote.quotation.fee - paid);
+            expect(snapshot.amm.involvedFund).toBe(cash);
+        }
+    );
+
+    it('applies the position withdrawal limit before the market cash cap on a partial close', () => {
+        const snapshot = buildSnapshot({
+            position: new Position(5n * WAD, -6n * WAD, 6n * WAD, 0n, 0n),
+            tradingFeeRatio: 0,
+            protocolFeeRatio: 0,
+            ammOverrides: { involvedFund: WAD },
+        });
+        const quote = buildQuotation(snapshot, 3n * WAD);
+        const input = new TradeInput(TRADER, 3n * WAD, Side.LONG, -5n * WAD);
+        const settings = { deadlineSeconds: 600, slippageBps: 0, leverageWad: 3n * WAD };
+        expect(() => input.simulate(snapshot, quote, new UserSetting({ ...settings, strictMode: true }))).toThrow(
+            'Withdrawal amount exceeds maximum withdrawable margin'
+        );
+
+        const [param, result] = input.simulate(snapshot, quote, new UserSetting(settings));
+        // Of the requested 5, IMR reserves 0.3 for the remaining 3 units. Gate can only credit 1.
+        expect(param.amount).toBe(-(47n * WAD) / 10n);
+        expect(result.marginAdjusted).toBe(true);
+        expect(result.postPosition.balance).toBe(4n * WAD);
+    });
+
     it('pulls rounded MMR shortfall on underwater partial close in reduceOnly mode and allows closing after IMR raise', () => {
         // Remaining size = 6 WAD, MMR = 5% => mmrRequirement = 0.30 WAD.
         // Pre-equity = 0.299999999999999999 WAD (1 wei short of 0.30 WAD) -> pulls 1 USDC atom (10^12 WAD)!
@@ -444,6 +497,49 @@ describe('S3.2 Position equity/maxWithdrawable, pullMargin rounding, reduceOnly 
 });
 
 describe('S3.3 AdjustInput PositionNotExist, updateAmmFundingIndex, and funding/socialLoss realization', () => {
+    it('keeps the withdrawal request but settles only available whole quote units across adjustments', () => {
+        const mark = 1_400n * WAD;
+        const snapshot = buildSnapshot({
+            position: new Position(200n * WAD, WAD, mark, 0n, 0n),
+            ammSqrtPX96: wadToSqrtX96(mark),
+            markPrice: mark,
+            ammOverrides: {
+                involvedFund: 402n * WAD + 1n,
+                longFundingIndex: 450n * WAD,
+                longSocialLossIndex: 5n * WAD,
+            },
+        });
+        const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 8n * WAD });
+        const [request, first] = new AdjustInput(TRADER, 450n * WAD, false).simulate(snapshot, settings);
+        expect(request.net).toBe(-450n * WAD);
+        // 200 + 450 funding - 5 social loss - 402 paid. The sub-atom remainder stays in the market.
+        expect(first.postPosition.balance).toBe(243n * WAD);
+        expect(first.updatedAmm.involvedFund).toBe(1n);
+        expect(snapshot.amm.involvedFund).toBe(402n * WAD + 1n);
+        expect(snapshot.portfolio.position.balance).toBe(200n * WAD);
+
+        const next = snapshot.with({
+            amm: first.updatedAmm,
+            portfolio: { ...snapshot.portfolio, position: first.postPosition },
+        });
+        const [target, second] = new AdjustInput(TRADER).simulate(next, settings);
+        // The 8x target requires 175, but no further whole quote unit can be paid.
+        expect(target.net).toBe(-68n * WAD);
+        expect(second.postPosition).toEqual(first.postPosition);
+        expect(second.updatedAmm.involvedFund).toBe(1n);
+    });
+
+    it('keeps withdrawal validation ahead of the market cash cap', () => {
+        const snapshot = buildSnapshot({
+            position: new Position(2n * WAD, 10n * WAD, 10n * WAD, 0n, 0n),
+            ammOverrides: { involvedFund: 0n },
+        });
+        const settings = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 5n * WAD });
+        expect(() => new AdjustInput(TRADER, WAD + 1n, false).simulate(snapshot, settings)).toThrow(
+            'Withdrawal for margin adjustment exceeds maximum withdrawable margin'
+        );
+    });
+
     it('throws PositionNotExist when adjusting an empty position', () => {
         const snapshot = buildSnapshot({ position: Position.empty() });
         const setting = new UserSetting({ deadlineSeconds: 600, slippageBps: 0, leverageWad: 3n * WAD });
@@ -483,7 +579,7 @@ describe('S3.3 AdjustInput PositionNotExist, updateAmmFundingIndex, and funding/
 
         const expectedFunding = wmulInt(updatedAmm.longFundingIndex, 2n * WAD); // negative
         expect(adjustSim.postPosition.balance).toBe(20n * WAD + expectedFunding - 2n * WAD + USDC_SCALER);
-        expect(adjustSim.updatedAmm).toEqual(updatedAmm);
+        expect(adjustSim.updatedAmm).toEqual({ ...updatedAmm, involvedFund: updatedAmm.involvedFund + USDC_SCALER });
         // Post-adjust metrics on adjustSim.updatedAmm must not double-accrue or reverse funding
         expect(adjustSim.postPosition.fundingFee(adjustSim.updatedAmm)).toBe(0n);
         expect(adjustSim.postPosition.socialLoss(adjustSim.updatedAmm)).toBe(0n);

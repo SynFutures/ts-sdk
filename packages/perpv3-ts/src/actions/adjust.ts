@@ -2,6 +2,7 @@ import type { Address } from 'viem';
 import { abs } from '../math';
 import { ZERO } from '../constants';
 import { Errors, ErrorCode, Position, UserSetting, type AdjustParam, type Amm, type PairSnapshot } from '../types';
+import { settledMarginDelta } from './margin';
 
 // ============================================================================
 // Adjust Input Classes
@@ -38,6 +39,7 @@ export class AdjustInput {
      * - Realizes accrued funding fee (for perpetuals) and social loss onto `postPosition`
      * - Rounds positive deposits up to whole quote-token atoms via `LibAccount.pullMargin`
      * - Enforces `ForbidNegativeAdjust` and `maxWithdrawableMargin` on negative adjustments
+     * - Debits only the whole quote units that the market can pay to Gate
      */
     simulate(snapshot: PairSnapshot, userSetting: UserSetting): [AdjustParam, AdjustSimulation & { updatedAmm: Amm }] {
         const { instrumentSetting, portfolio } = snapshot;
@@ -103,7 +105,7 @@ export class AdjustInput {
             }
         }
 
-        const postPosition = realizedPosition.withBalanceDelta(marginDelta);
+        const settled = settledMarginDelta(marginDelta, updatedAmm.involvedFund, instrumentSetting.quoteDecimals);
 
         const adjustParam: AdjustParam = {
             expiry: snapshot.expiry,
@@ -112,8 +114,8 @@ export class AdjustInput {
         };
 
         const simulation: AdjustSimulation & { updatedAmm: Amm } = {
-            postPosition,
-            updatedAmm,
+            postPosition: realizedPosition.withBalanceDelta(settled),
+            updatedAmm: { ...updatedAmm, involvedFund: updatedAmm.involvedFund + settled },
         };
 
         return [adjustParam, simulation];
@@ -147,16 +149,15 @@ export class AdjustInput {
  * Simulation result for margin and leverage adjustments.
  * Contains the position state after the adjustment.
  *
- * All derived values can be computed from postPosition:
+ * Use postPosition for the projected balance and leverage. AdjustParam.net is the signed
+ * request sent to the contract. A withdrawal may pay less than the request.
  * - positionMargin: postPosition.balance
  * - leverage: postPosition.leverage(amm, markPrice)
  * - liquidationPrice: postPosition.liquidationPrice(amm, maintenanceMarginRatio)
- * - marginDelta: available in AdjustParam.net
- * - transferIn: AdjustParam.net >= ZERO
  */
 export interface AdjustSimulation {
     /** Position state after the margin/leverage adjustment */
     postPosition: Position;
-    /** AMM state after advancing perpetual funding indices via `snapshot.updateAmmFundingIndex()` */
+    /** AMM after advancing funding indices and applying the projected transfer to involvedFund. */
     updatedAmm?: Amm;
 }
