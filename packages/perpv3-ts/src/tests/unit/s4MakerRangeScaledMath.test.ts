@@ -547,20 +547,35 @@ describe('Base LP price checks', () => {
         expect(() => input.simulate(outside.with({ chainId: 143 }), settings)).not.toThrow();
     });
 
-    it('checks the exact mark-relative deviation even after all liquidity was removed', () => {
-        const ammTick = wadToTick(9n * WAD);
-        const input = new AddInput(TRADER, 1000n * WAD, ammTick - 3000, ammTick + 3000);
-        const at = (markPrice: bigint) =>
-            buildS4Snapshot({
-                ammTick,
-                ammSqrtPX96: 3n * Q96,
-                markPrice,
-                ammOverrides: { liquidity: 0n, totalLiquidity: 0n },
-            }).with({ chainId: 8453 });
-        expect(() => input.simulate(at(10n * WAD), settings)).not.toThrow();
-        expect(() => input.simulate(at(10n * WAD + 1n), settings)).toThrow('FairDeviation');
-        expect(() => input.simulate(at(0n), settings)).toThrow('FairDeviation');
-        expect(() => input.simulate(at(10n * WAD + 1n).with({ chainId: 143 }), settings)).not.toThrow();
+    it.each([
+        ['below', 95n, -1000, 300],
+        ['above', 105n, -300, 1000],
+    ] as const)('refills an empty pool with mark 5% %s fair and 3% IMR', (_, percent, lower, upper) => {
+        const snapshot = buildS4Snapshot({
+            imr: 300,
+            mmr: 200,
+            markPrice: (percent * WAD) / 100n,
+            ammOverrides: { liquidity: 0n, totalLiquidity: 0n },
+        }).with({ chainId: 8453 });
+        const [param, { range }] = new AddInput(TRADER, 1000n * WAD, lower, upper).simulate(snapshot, settings);
+        expect([param.tickDeltaLower, param.tickDeltaUpper]).toEqual([-lower, upper]);
+        expect([range.tickLower, range.tickUpper]).toEqual([lower, upper]);
+        expect(range.liquidity).toBeGreaterThan(0n);
+    });
+
+    it('rejects a narrow range beyond the old deviation limit without widening it', () => {
+        const snapshot = buildS4Snapshot({ imr: 300, mmr: 200, markPrice: (95n * WAD) / 100n }).with({ chainId: 8453 });
+        const narrow = new AddInput(TRADER, 1000n * WAD, -300, 300);
+        expect(() => narrow.simulate(snapshot, settings)).toThrow('AddMarkOutOfRange');
+    });
+
+    it('rejects a zero mark on an initialized pool even when spot is available', () => {
+        const pool = buildS4Snapshot();
+        const snapshot = pool.with({ chainId: 8453, priceData: { ...pool.priceData, markPrice: 0n } });
+        const input = new AddInput(TRADER, 1000n * WAD, -1000, 1000);
+        expect(() => input.simulate(snapshot, settings)).toThrow(
+            expect.objectContaining({ code: ErrorCode.INVALID_TICK, message: expect.stringContaining('AddMarkOutOfRange') })
+        );
     });
 
     it.each([PERP_EXPIRY, 1_700_604_800])('uses the initial mark for a dormant pool with expiry %i', (expiry) => {

@@ -70,7 +70,7 @@ export class AddInput {
      * Simulate adding liquidity with full validation and parameter conversion, matching `Liquidity.add`:
      * - Advances AMM funding indices via `snapshot.updateAmmFundingIndex()` (or derives init AMM when `DORMANT`)
      * - Enforces `minTickDelta <= tickDeltaLower, tickDeltaUpper <= TICK_DELTA_MAX (16096)`
-     * - Checks the Base price band and the mark against the aligned range
+     * - On Base, requires a positive mark within the aligned range, including both endpoints
      * - Enforces `RangeOccupied` and `RangeFull (30)`
      * - Rounds `marginAmount` up to whole quote-token atoms (`LibAccount.pullMargin`)
      * - Enforces `AddTrivial` (`liquidity >= instrumentSetting.minLiquidity(amm.sqrtPX96)`)
@@ -147,7 +147,7 @@ export class AddInput {
             );
         }
 
-        // Liquidity.add (Liquidity.sol:74-87): pullMargin atom rounding + uint96 encode bound + AddTrivial check
+        // Liquidity.add: pullMargin atom rounding + uint96 encode bound + AddTrivial check
         const roundedAmount = instrumentSetting.roundUpMarginPull(this.marginAmount);
         if (roundedAmount > MAX_UINT_96) {
             throw Errors.validation('Add margin amount exceeds uint96', ErrorCode.OVERFLOW, {
