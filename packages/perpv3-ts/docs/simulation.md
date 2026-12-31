@@ -46,11 +46,11 @@ units at the token's native precision. Sum the successful legs for the estimated
 total. The batch transaction encodes leverage, so this estimate can change with
 the mark before execution. The single-order buffer does not apply to batches.
 
-`AddInput` requires the mark to lie inside the aligned range, including its
-endpoints (`AddMarkOutOfRange`). After initialization the distance between fair
-and mark must also be at most the mark times the initial margin ratio
-(`FairDeviation`), even if all liquidity was removed. The SDK leaves the selected
-range unchanged. These checks apply only to additions.
+`AddInput` requires a positive mark within the aligned range, including both
+endpoints (`AddMarkOutOfRange`). A range that covers the mark can replenish
+liquidity even when the distance between fair and mark exceeds the mark times
+the initial margin ratio. The SDK never widens the range to include the mark.
+Limit orders and margin withdrawals retain their own price deviation checks.
 
 ## Margin withdrawals
 
