@@ -73,7 +73,7 @@ export class Order<Nonce extends number | undefined = number> {
         if (baseImrBps === undefined) {
             margin = wdivUp(wmulUp(max(this._contractPrice, markPrice), quantity), leverage);
         } else {
-            // Base Oyster.orderMargin rounds both notionals independently before computing PnL.
+            // Match Oyster.orderMarginForLeverage by rounding both notionals before computing the entry loss.
             const entry = this.value;
             const marked = wmul(markPrice, quantity);
             const loss = max(ZERO, this.size < ZERO ? marked - entry : entry - marked);
